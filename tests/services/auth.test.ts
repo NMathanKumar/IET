@@ -55,9 +55,22 @@ describe('auth service', () => {
         username: credentials.email,
         password: credentials.password,
         options: {
-          authFlow: 'USER_SRP_AUTH',
+          authFlowType: 'USER_SRP_AUTH',
         },
       });
+    });
+
+    it('makes a single SRP attempt and never falls back to USER_PASSWORD_AUTH', async () => {
+      mockedSignIn.mockRejectedValue(new Error('NotAuthorizedException: Incorrect username or password.'));
+
+      await expect(
+        signIn({ email: 'test@example.com', password: 'WrongPassword1' })
+      ).rejects.toThrow('Email or password is incorrect.');
+
+      expect(mockedSignIn).toHaveBeenCalledTimes(1);
+      for (const [input] of mockedSignIn.mock.calls) {
+        expect(input.options).toEqual({ authFlowType: 'USER_SRP_AUTH' });
+      }
     });
 
     it('throws user-friendly error for incorrect credentials', async () => {
