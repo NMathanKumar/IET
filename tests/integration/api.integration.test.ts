@@ -20,7 +20,6 @@
  * - INTEGRATION_OPT_IN_MODIFY_DATA: "true" to enable POST/PUT/DELETE tests
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { signIn } from '@services/auth';
 import { fetchAuthSession } from 'aws-amplify/auth';
 import { getTestTaker, createTestTaker } from '@services/enrolment';
@@ -71,7 +70,7 @@ describe('Enrolment Service Integration Tests', () => {
       console.log('[Integration] Signed in successfully - access token obtained');
     }, 20000);
 
-    it.skipIf(!canRunIntegrationTests())(
+    (!canRunIntegrationTests() ? it.skip : it)(
       'GET /test-takers/v1/me returns authenticated user profile',
       async () => {
         if (!accessToken) {
@@ -138,7 +137,7 @@ describe('Enrolment Service Integration Tests', () => {
       console.log('[Integration] Data-modifying tests: Access token obtained');
     }, 20000);
 
-    it.skipIf(!canRunIntegrationTests() || !shouldRunDataModifyingTests())(
+    (!canRunIntegrationTests() || !shouldRunDataModifyingTests() ? it.skip : it)(
       'POST /test-takers/v1/me creates profile matching OpenAPI schema',
       async () => {
         assertCanModifyData('POST /test-takers/v1/me');

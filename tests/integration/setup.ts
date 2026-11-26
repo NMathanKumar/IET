@@ -16,8 +16,9 @@
  * - Do NOT modify user data unless INTEGRATION_OPT_IN_MODIFY_DATA=true
  */
 
-import '@testing-library/jest-dom/vitest';
+import '@testing-library/jest-dom';
 import { Amplify } from 'aws-amplify';
+// process.env is pre-populated by tests/integration/loadEnv.cjs (Jest setupFiles).
 import path from 'path';
 import fs from 'fs';
 
@@ -27,7 +28,7 @@ import fs from 'fs';
  * so we manually load from process.env and .env files
  */
 const loadEnvForIntegration = () => {
-  // Load VITE_ vars from process.env (set by vitest.config.integration.ts)
+  // Load VITE_ vars from process.env (set by tests/integration/loadEnv.cjs)
   const envVars = {
     VITE_COGNITO_REGION: process.env.VITE_COGNITO_REGION || 'ap-southeast-1',
     VITE_COGNITO_USER_POOL_ID: process.env.VITE_COGNITO_USER_POOL_ID || 'ap-southeast-1_OyLXCWR59',
@@ -46,7 +47,7 @@ const loadEnvForIntegration = () => {
   process.env.VITE_COGNITO_USER_POOL_CLIENT_ID = envVars.VITE_COGNITO_USER_POOL_CLIENT_ID;
   process.env.VITE_API_BASE_URL = envVars.VITE_API_BASE_URL;
 
-  // Also load test credentials if available in process.env (from vitest config)
+  // Also load test credentials if available in process.env (from loadEnv.cjs)
   if (process.env.COGNITO_TEST_EMAIL) {
     console.log('[Integration Tests] Test credentials found in process.env');
   }
@@ -56,7 +57,7 @@ const loadEnvForIntegration = () => {
 
 /**
  * Load test credentials from .env.test-integration file
- * Ensures credentials are available even if vitest env config doesn't propagate them
+ * Ensures credentials are available even if loadEnv.cjs did not find them
  */
 const loadTestCredentialsFromFile = () => {
   const testEnvPath = path.resolve(__dirname, '../.env.test-integration');
@@ -139,13 +140,13 @@ export function shouldRunDataModifyingTests(): boolean {
  */
 export function getTestCredentials(): { email: string; password: string } {
   // Try to get from process.env first (may not be set yet if config didn't propagate)
-  let email = process.env.COGNITO_TEST_EMAIL;
-  let password = process.env.COGNITO_TEST_PASSWORD;
+  const email = process.env.COGNITO_TEST_EMAIL;
+  const password = process.env.COGNITO_TEST_PASSWORD;
 
-  // If not set, check if vitest env config loaded them but didn't export to process.env
+  // If not set, neither loadEnv.cjs nor the shell environment provided them
   // In that case, we need to read from the env object that was passed to the setup
   if (!email || !password) {
-    // This is a fallback - in a proper setup, vitest should have set these
+    // This is a fallback - in a proper setup, loadEnv.cjs should have set these
     console.warn(
       '[Integration Tests] COGNITO_TEST_EMAIL or COGNITO_TEST_PASSWORD not in process.env'
     );

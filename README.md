@@ -110,7 +110,7 @@ This repository implements the **Test Taker experience ONLY**. The Institution a
 | **Routing** | React Router | 6.22.0 | Client-side navigation, nested routes |
 | **Auth** | AWS Amplify | 6.22.2 | OAuth2 integration, Cognito support |
 | **Styling** | CSS Modules | — | Scoped, maintainable component styles |
-| **Testing** | Vitest | 1.0.0 | Unit tests, integration tests, fast runner |
+| **Testing** | Jest | 29.7 | Unit tests, integration tests, coverage (IDP standard CI pipeline) |
 | **Test Utils** | React Testing Library | 14.1.0 | DOM-centric component testing |
 | **Linting** | ESLint | 8.54.0 | Code quality, consistency |
 | **Formatting** | Prettier | 3.1.0 | Automatic code formatting |
@@ -121,7 +121,7 @@ This repository implements the **Test Taker experience ONLY**. The Institution a
 - **Vite over Webpack:** Faster dev server, instant HMR, smaller bundle size
 - **TypeScript:** Type safety, refactoring confidence, IDE autocompletion
 - **CSS Modules over Tailwind:** Custom IDP branding, no external CSS library required
-- **Vitest over Jest:** Same API as Jest but 5-10x faster, Vue/Vite optimized
+- **Jest:** Aligns with IDP's standard frontend CI/CD pipeline (`npm run test:coverage` → `coverage/lcov.info` for SonarQube)
 - **Amplify v6:** Direct Cognito integration, automatic token refresh
 
 ---
@@ -218,7 +218,8 @@ iet-ui-testtaker-1/
 │   ├── main.tsx                    # React DOM entry point
 │   └── vite-env.d.ts               # Vite type definitions
 ├── tests/
-│   ├── setup.ts                    # Vitest setup, global test utilities
+│   ├── setup.ts                    # Jest setup (jest-dom matchers, global Amplify mocks)
+│   ├── jest/                       # Jest helpers (import.meta.env Babel plugin, asset stub)
 │   ├── mocks/                      # Mock servers, handlers
 │   │   ├── handlers.ts             # MSW request handlers
 │   │   └── server.ts               # Mock server setup
@@ -245,8 +246,8 @@ iet-ui-testtaker-1/
 ├── tsconfig.json                   # TypeScript configuration
 ├── tsconfig.node.json              # TypeScript for Node config files
 ├── vite.config.ts                  # Vite bundler configuration
-├── vitest.config.ts                # Vitest test runner configuration
-├── vitest.config.integration.ts    # Integration test configuration
+├── jest.config.cjs                 # Jest unit test configuration (jsdom, coverage)
+├── jest.config.integration.cjs     # Jest integration test configuration (Node, real DEV)
 ├── README.md                       # This file
 └── react-nextjs-standards.md       # IDP React coding standards
 ```
@@ -735,10 +736,9 @@ npm audit                # Check for security vulnerabilities
 
 | Command | Description |
 |---------|-------------|
-| `npm run test` | Run Vitest in watch mode |
+| `npm run test` | Run Jest in watch mode |
 | `npm run test:run` | Run tests once (exit after completion) |
-| `npm run test:ui` | Run tests with Vitest UI dashboard |
-| `npm run test:coverage` | Run tests and generate coverage report |
+| `npm run test:coverage` | Run tests and generate coverage report (`coverage/`, including `lcov.info`) |
 | `npm run test:integration` | Run integration tests (separate config) |
 
 ### Example Workflow
@@ -985,7 +985,7 @@ export default Button;
 
 ```tsx
 // src/components/common/Button/Button.test.tsx
-import { describe, it, expect, vi } from 'vitest';
+// describe, it, expect and jest are Jest globals; no import needed.
 import { render, screen, fireEvent } from '@testing-library/react';
 import { Button } from './Button';
 
@@ -997,12 +997,12 @@ describe('Button Component', () => {
   });
 
   it('calls onClick when clicked', () => {
-    const handleClick = vi.fn();
+    const handleClick = jest.fn();
     render(<Button label="Test" onClick={handleClick} />);
     const button = screen.getByRole('button');
 
     fireEvent.click(button);
-    expect(handleClick).toHaveBeenCalledOnce();
+    expect(handleClick).toHaveBeenCalledTimes(1);
   });
 
   it('disables button when disabled prop is true', () => {
@@ -1035,10 +1035,12 @@ describe('Button Component', () => {
 
 ### Component Testing Conventions
 
-- **Co-located tests** — `ComponentName.test.tsx` in same folder
+- **Test location** — `tests/` mirrors `src/` (e.g. `tests/components/common/Button.test.tsx`, `tests/pages/Dashboard.test.tsx`); import app code via path aliases
 - **Testing Library** — `render`, `screen`, `fireEvent` for DOM interaction
-- **Vitest** — `describe`, `it`, `expect` for test structure
-- **Mocking** — `vi.fn()` for event handlers, timers, etc.
+- **Jest** — `describe`, `it`, `expect` for test structure
+- **Mocking** — `jest.fn()` / `jest.mock()` for event handlers, modules, timers, etc.
+- **Mock factories** — `jest.mock()` is hoisted above imports, so a factory must not read
+  test-level variables eagerly; reference them inside functions or getters
 
 ### Accessibility Requirements (WCAG 2.1 AA)
 
@@ -1061,7 +1063,7 @@ Every component must implement:
 | Hook files | `use` + PascalCase | `useAuth.ts` (not yet implemented) |
 | Component folders | PascalCase | `src/components/common/Button/` |
 | Style files | PascalCase + `.module.css` | `Button.module.css` |
-| Test files | PascalCase + `.test.tsx` | `Button.test.tsx` |
+| Test files | PascalCase + `.test.tsx`, in `tests/` | `tests/components/common/Button.test.tsx` |
 | CSS classes | BEM within module | `.btn`, `.btn--primary`, `.btn__spinner` |
 | Variables/Functions | camelCase | `isLoading`, `handleSubmit` |
 | Constants | SCREAMING_SNAKE_CASE | `MAX_RETRIES` (not yet used) |
@@ -1069,11 +1071,11 @@ Every component must implement:
 
 ### Component Creation Standards
 
-1. **Co-locate** component, styles, and tests in same folder
+1. **Co-locate** component and styles in the same folder; put its test in `tests/` at the mirrored path
 2. **Export** component and default from `index.ts` in folder
 3. **Document** props with JSDoc and TypeScript interfaces
 4. **Style** using CSS Modules and design tokens only
-5. **Test** with React Testing Library and Vitest
+5. **Test** with React Testing Library and Jest
 6. **Accessibility** — implement WCAG 2.1 AA requirements
 
 ### Styling Conventions
@@ -1087,8 +1089,8 @@ Every component must implement:
 ### Testing Conventions
 
 - **Unit tests** for all components
-- **Co-located** with source files
-- **Mock** external dependencies with `vi.fn()`
+- **Located** in `tests/`, mirroring `src/`
+- **Mock** external dependencies with `jest.fn()` / `jest.mock()`
 - **Verify** accessibility attributes where applicable
 
 ---
@@ -1153,7 +1155,7 @@ Environment variables use `VITE_*` prefix (Vite convention).
 - ✅ MSP-2011 — 11 shared components with tests
 - ✅ Design token system with two-layer architecture
 - ✅ ESLint and Prettier configuration
-- ✅ Vitest and React Testing Library setup
+- ✅ Jest and React Testing Library setup (migrated from Vitest)
 
 **In Progress:**
 - 🚧 Test Taker user flow implementation

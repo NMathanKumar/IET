@@ -75,7 +75,7 @@ npm run test:integration -- --testTimeout 60000
 ### Unit Tests (excludes integration tests)
 
 ```bash
-npm run test:run  # Uses vitest.config.ts (integration tests excluded)
+npm run test:run  # Uses jest.config.cjs (integration tests excluded)
 ```
 
 ## Test Suites
@@ -218,7 +218,7 @@ Access token may be expired:
 
 ## Separation from Unit Tests
 
-### Unit Tests (vitest.config.ts)
+### Unit Tests (jest.config.cjs)
 
 ```bash
 npm run test:run  # Excludes tests/integration/**
@@ -229,7 +229,7 @@ npm run test:run  # Excludes tests/integration/**
 - Fast, no network calls
 - Run on every commit/PR
 
-### Integration Tests (vitest.config.integration.ts)
+### Integration Tests (jest.config.integration.cjs)
 
 ```bash
 npm run test:integration  # Includes tests/integration/** only

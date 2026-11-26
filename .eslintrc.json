@@ -34,5 +34,5 @@
     "@typescript-eslint/require-await": "off",
     "no-console": "warn"
   },
-  "ignorePatterns": ["dist/", "node_modules/", "coverage/", "vite.config.ts", "vitest.config.ts"]
+  "ignorePatterns": ["dist/", "node_modules/", "coverage/", "vite.config.ts", "jest.config.cjs", "jest.config.integration.cjs"]
 }

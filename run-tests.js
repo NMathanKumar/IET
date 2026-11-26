@@ -1,7 +1,7 @@
 const { spawn } = require('child_process');
 
 // Run useAuth tests
-const useAuthTest = spawn('npx', ['vitest', 'run', 'src/hooks/useAuth.test.tsx', '--config', 'vitest.config.ts'], {
+const useAuthTest = spawn('npx', ['jest', 'src/hooks/useAuth.test.tsx'], {
   stdio: 'inherit',
   shell: true
 });

@@ -2,7 +2,7 @@
 import { execSync } from 'child_process';
 
 try {
-  const output = execSync('npx vitest run --reporter=verbose', {
+  const output = execSync('npx jest --verbose', {
     cwd: process.cwd(),
     stdio: 'pipe',
     encoding: 'utf-8'
