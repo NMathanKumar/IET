@@ -43,61 +43,25 @@ export interface SignInResponse {
  * @param credentials - Email and password provided by the user
  * @throws Error if authentication fails
  */
-/**
- * Sign in a user with email and password using USER_SRP_AUTH or USER_PASSWORD_AUTH
- *
- * This function performs direct SDK authentication without any Cognito Hosted UI redirect.
- * First tries USER_SRP_AUTH (secure remote password), falls back to USER_PASSWORD_AUTH if needed.
- *
- * @param credentials - Email and password provided by the user
- * @throws Error if authentication fails
- */
 export async function signIn(credentials: SignInCredentials): Promise<void> {
   const timestamp = new Date().toISOString();
   console.log(`[${timestamp}] signIn: Attempting direct SDK authentication...`);
   console.log(`[${timestamp}] signIn: Email: ${credentials.email}`);
 
   try {
-    // Try USER_SRP_AUTH first (secure)
-    try {
-      console.log(`[${timestamp}] signIn: Trying USER_SRP_AUTH...`);
-      const result = await amplifySignIn({
-        username: credentials.email,
-        password: credentials.password,
-        options: {
-          authFlow: 'USER_SRP_AUTH',
-        },
-      });
+    // USER_SRP_AUTH only: the password is never sent to Cognito, only an SRP proof.
+    // Amplify v6 reads `authFlowType`; there is deliberately no USER_PASSWORD_AUTH fallback,
+    // which would send the plaintext password and double failed attempts toward lockout.
+    const result = await amplifySignIn({
+      username: credentials.email,
+      password: credentials.password,
+      options: {
+        authFlowType: 'USER_SRP_AUTH',
+      },
+    });
 
-      console.log(`[${timestamp}] ✅ signIn: User authenticated successfully with USER_SRP_AUTH`);
-      console.log(`[${timestamp}] signIn: SignIn result:`, result);
-      return;
-    } catch (srpError) {
-      console.warn(`[${timestamp}] signIn: USER_SRP_AUTH failed, trying USER_PASSWORD_AUTH...`);
-      console.warn(`[${timestamp}] signIn: SRP Error:`, srpError);
-    }
-
-    // Fallback to USER_PASSWORD_AUTH
-    try {
-      console.log(`[${timestamp}] signIn: Trying USER_PASSWORD_AUTH...`);
-      const result = await amplifySignIn({
-        username: credentials.email,
-        password: credentials.password,
-        options: {
-          authFlow: 'USER_PASSWORD_AUTH',
-        },
-      });
-
-      console.log(
-        `[${timestamp}] ✅ signIn: User authenticated successfully with USER_PASSWORD_AUTH`
-      );
-      console.log(`[${timestamp}] signIn: SignIn result:`, result);
-      return;
-    } catch (passwordError) {
-      console.error(`[${timestamp}] signIn: USER_PASSWORD_AUTH also failed`);
-      console.error(`[${timestamp}] signIn: Password Auth Error:`, passwordError);
-      throw passwordError;
-    }
+    console.log(`[${timestamp}] ✅ signIn: User authenticated successfully with USER_SRP_AUTH`);
+    console.log(`[${timestamp}] signIn: SignIn result:`, result);
   } catch (error) {
     console.error('❌ signIn: Direct auth failed with error:');
     console.error('Error object:', error);

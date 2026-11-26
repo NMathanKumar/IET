@@ -174,6 +174,8 @@ synth:
   before_script:
     - npm ci --cache .npm --prefer-offline
   script:
+    # Reuse the build job's dist/ artifact; rebuild only if dist/index.html is missing from this job's workspace.
+    - test -f dist/index.html || npm run build
     - npm run synth:dev
   artifacts:
     name: cdk-template
@@ -190,11 +192,16 @@ cdk_diff_dev:
   extends:
     - .aws_oidc
     - .on_merge_request
+  # BucketDeployment (infra/site-stack.ts) reads dist/ at synth time. Reuse the build job's
+  # dist/ artifact; if dist/index.html is missing from this job's workspace, build it here
+  # so cdk diff does not fail with CannotFindAsset.
   needs:
-    - build
+    - job: build
+      artifacts: true
   variables:
     ENV: dev
   script:
+    - test -f dist/index.html || npm run build
     - npm run diff:dev
 
 # ---------------------------------------------------------------------------
