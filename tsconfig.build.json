@@ -1,5 +1,10 @@
 {
   "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // Application build: no test-runner globals (jest types live in tsconfig.json for tests).
+    // "node" provides NodeJS.Timeout used by app code (previously pulled in via the vitest types).
+    "types": ["vite/client", "node"]
+  },
   "include": ["src"],
   "exclude": [
     "node_modules",

@@ -1,26 +1,25 @@
 /**
- * Vitest setup file
+ * Jest setup file (setupFilesAfterEnv in jest.config.cjs)
  * Configures testing library extensions and global test utilities
  */
 
-import '@testing-library/jest-dom/vitest';
-import { vi } from 'vitest';
+import '@testing-library/jest-dom';
 
 // Mock aws-amplify/auth to prevent actual Cognito calls
-vi.mock('aws-amplify/auth', () => ({
-  fetchAuthSession: vi.fn(async () => ({
+jest.mock('aws-amplify/auth', () => ({
+  fetchAuthSession: jest.fn(async () => ({
     tokens: null, // No session by default (unauthenticated)
   })),
-  getCurrentUser: vi.fn(async () => null),
-  signUp: vi.fn(),
-  signIn: vi.fn(),
-  confirmSignUp: vi.fn(),
-  signOut: vi.fn(),
+  getCurrentUser: jest.fn(async () => null),
+  signUp: jest.fn(),
+  signIn: jest.fn(),
+  confirmSignUp: jest.fn(),
+  signOut: jest.fn(),
 }));
 
 // Mock aws-amplify/utils Hub to prevent event listener errors
-vi.mock('aws-amplify/utils', () => ({
+jest.mock('aws-amplify/utils', () => ({
   Hub: {
-    listen: vi.fn(() => () => {}),
+    listen: jest.fn(() => () => {}),
   },
 }));

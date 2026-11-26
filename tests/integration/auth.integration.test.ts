@@ -15,14 +15,13 @@
  * - COGNITO_TEST_PASSWORD: Valid password (12+ chars, 1 upper, 1 lower, 1 number)
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { signIn } from '@services/auth';
 import { fetchAuthSession, getCurrentUser, signOut as amplifySignOut } from 'aws-amplify/auth';
 import { getTestCredentials, canRunIntegrationTests } from './setup';
 
 describe('Cognito Auth Integration', () => {
   describe('Sign In Flow', () => {
-    it.skipIf(!canRunIntegrationTests())(
+    (!canRunIntegrationTests() ? it.skip : it)(
       'Signs in with valid credentials and obtains access token',
       async () => {
         const credentials = getTestCredentials();
@@ -103,7 +102,7 @@ describe('Cognito Auth Integration', () => {
       console.log('[Integration] Session Persistence setup: Fresh sign-in completed');
     }, 20000);
 
-    it.skipIf(!canRunIntegrationTests())(
+    (!canRunIntegrationTests() ? it.skip : it)(
       'Maintains session across multiple fetchAuthSession calls',
       async () => {
         if (!firstSessionToken) {
