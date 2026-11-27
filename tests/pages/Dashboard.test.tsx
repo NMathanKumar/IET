@@ -57,6 +57,7 @@ jest.mock('@services', () => ({
 
 jest.mock('@utils/checkIn', () => ({
   isCheckInComplete: jest.fn(() => false),
+  startCheckIn: jest.fn(),
 }));
 
 jest.mock('@utils/onboarding', () => ({
@@ -203,7 +204,7 @@ describe('Dashboard', () => {
     expect(mocks.mockGetTestTaker).not.toHaveBeenCalled();
   });
 
-  it('shows Check-in CTA when check-in is not complete', async () => {
+  it('shows Verify your ID as the active step when check-in is not complete', async () => {
     mocks.mockAuthState = {
       user: { username: 'test@example.com' },
       isLoading: false,
@@ -228,11 +229,39 @@ describe('Dashboard', () => {
     renderPage();
 
     expect(
-      await screen.findByRole('link', { name: /check-in/i })
+      await screen.findByRole('link', { name: /verify your id/i })
     ).toBeInTheDocument();
+    expect(screen.queryByText(/id verified/i)).not.toBeInTheDocument();
   });
 
-  it('shows Start test CTA when check-in is complete', async () => {
+  it('marks step 1 as verified when check-in was completed in the browser', async () => {
+    mocks.mockAuthState = {
+      user: { username: 'test@example.com' },
+      isLoading: false,
+    };
+
+    mocks.mockGetEnrolments.mockResolvedValue([
+      {
+        id: 'test123',
+        testId: 'test123',
+        product: { name: 'IDP English Test' },
+        status: 'IN_PROGRESS',
+        enrolmentDateTime: new Date().toISOString(),
+        payment: { status: 'COMPLETED' },
+      },
+    ]);
+
+    jest.mocked(isCheckInComplete).mockReturnValue(true);
+
+    renderPage();
+
+    expect(await screen.findByText(/id verified/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /get computer ready/i })).toBeInTheDocument();
+    // The flag is looked up for this enrolment only
+    expect(isCheckInComplete).toHaveBeenCalledWith('test123');
+  });
+
+  it('marks step 1 as verified and moves to step 2 when check-in is complete', async () => {
     mocks.mockAuthState = {
       user: { username: 'test@example.com' },
       isLoading: false,
@@ -255,11 +284,13 @@ describe('Dashboard', () => {
     renderPage();
 
     expect(
-      await screen.findByRole('link', { name: /start test/i })
+      await screen.findByRole('link', { name: /get computer ready/i })
     ).toBeInTheDocument();
+    expect(screen.getByText(/id verified/i)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /verify your id/i })).not.toBeInTheDocument();
   });
 
-  it('renders all four skill score cards', async () => {
+  it('does not render the What\'s next section', async () => {
     mocks.mockAuthState = {
       user: { username: 'test@example.com' },
       isLoading: false,
@@ -287,16 +318,10 @@ describe('Dashboard', () => {
 
     renderPage();
 
-    // Dashboard shows What's Next section with next steps links when user has enrolments
-    await waitFor(() => {
-      expect(screen.getByText("What's next?")).toBeInTheDocument();
-    });
-    
-    // Verify the NEXT_STEPS are rendered
-    expect(screen.getByText(/download official certificate/i)).toBeInTheDocument();
-    expect(screen.getByText(/request score review/i)).toBeInTheDocument();
-    expect(screen.getByText(/practice to improve/i)).toBeInTheDocument();
-    expect(screen.getByText(/search accepting institutions/i)).toBeInTheDocument();
+    // Wait for the enrolment card, then confirm the What's next section is gone
+    expect(await screen.findByText(/3 of 3 steps done/i)).toBeInTheDocument();
+    expect(screen.queryByText("What's next?")).not.toBeInTheDocument();
+    expect(screen.queryByText(/download official certificate/i)).not.toBeInTheDocument();
   });
 
   it('renders View full results link pointing to /results', async () => {
@@ -327,13 +352,9 @@ describe('Dashboard', () => {
 
     renderPage();
 
-    // Dashboard links to results for certificate download and score review
-    await waitFor(() => {
-      const downloadLink = screen.getByRole('link', {
-        name: /download official certificate/i,
-      });
-      expect(downloadLink).toHaveAttribute('href', '/results');
-    });
+    // A completed test links to its results from step 3
+    const resultsLink = await screen.findByRole('link', { name: /view results/i });
+    expect(resultsLink).toHaveAttribute('href', '/results');
   });
 
   it('does not crash when EnrolmentService.getTestTaker rejects', async () => {

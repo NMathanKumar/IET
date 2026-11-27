@@ -9,9 +9,8 @@ jest.mock('@components/Sidebar', () => ({
 function renderAppShell(path: string) {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <AppShell>
-        <div>Content</div>
-      </AppShell>
+      {/* AppShell takes no props; page content comes from its <Outlet /> */}
+      <AppShell />
     </MemoryRouter>
   );
 }

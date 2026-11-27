@@ -16,7 +16,7 @@
  */
 
 // Re-export functions from enrolment service
-export { createEnrolment, getEnrolments } from './enrolment';
+export { createEnrolment, getEnrolments, updateCheckInDetails } from './enrolment';
 export { createPaymentSession } from './payment';
 
 // Re-export test taker profile functions

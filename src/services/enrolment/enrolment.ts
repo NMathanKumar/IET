@@ -7,7 +7,12 @@
  */
 
 import { apiRequest } from '../apiClient';
-import { Enrolment, CreateEnrolmentRequest, CreateEnrolmentResponse } from './types/enrolment.types';
+import {
+  Enrolment,
+  CreateEnrolmentRequest,
+  CreateEnrolmentResponse,
+  CheckInDetails,
+} from './types/enrolment.types';
 
 /**
  * Create a new enrolment for the current test taker
@@ -50,4 +55,28 @@ export async function getEnrolments(): Promise<Enrolment[]> {
   const enrolments = response.data || [];
 
   return enrolments;
+}
+
+/**
+ * Save the check-in ("about you") answers of an enrolment
+ *
+ * PATCH /test-takers/v1/me/enrolments/{enrolmentId}/check-in-details
+ *
+ * Countries are ISO 3166-1 alpha-3 (e.g. AUS), the language is an ISO 639 code (e.g. en)
+ * and yearsOfEnglishEducation is an integer from 0 to 100.
+ *
+ * @returns The updated enrolment
+ * @throws ApiError if validation fails (400), not authenticated (401) or the body is invalid (422)
+ */
+export async function updateCheckInDetails(
+  enrolmentId: string,
+  details: CheckInDetails
+): Promise<Enrolment | null> {
+  const response = await apiRequest<Enrolment>(
+    `/test-takers/v1/me/enrolments/${enrolmentId}/check-in-details`,
+    'PATCH',
+    details
+  );
+
+  return response.data || null;
 }

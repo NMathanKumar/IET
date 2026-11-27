@@ -1,6 +1,7 @@
 export type AppIconName =
   | "award"
   | "book"
+  | "camera"
   | "clock"
   | "dashboard"
   | "document"
@@ -65,6 +66,12 @@ const iconPaths: Record<AppIconName, React.ReactNode> = {
     <>
       <circle cx="12" cy="8" r="5" />
       <path d="m8.5 12-1 9 4.5-2 4.5 2-1-9" />
+    </>
+  ),
+  camera: (
+    <>
+      <path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" />
+      <circle cx="12" cy="13.5" r="3.5" />
     </>
   ),
   clock: (

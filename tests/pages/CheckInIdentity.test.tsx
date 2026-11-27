@@ -13,6 +13,7 @@ jest.mock('@layouts/AppShell', () => ({
 
 jest.mock('@utils/checkIn', () => ({
   completeCheckIn: jest.fn(),
+  getCheckInEnrolment: jest.fn(() => 'enrolment-1'),
 }));
 
 jest.mock('react-router-dom', () => {
@@ -52,20 +53,52 @@ describe('CheckInIdentity', () => {
   it('renders instructions section', () => {
     renderPage();
     expect(screen.getByRole('heading', { name: /before you proceed/i })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /photo of yourself/i, level: 2 })).toBeInTheDocument();
+    expect(screen.getByText('Photo of yourself')).toBeInTheDocument();
     expect(screen.getByText(/photo of your identity documents/i)).toBeInTheDocument();
   });
 
-  it('renders selfie upload field', () => {
+  it('renders document image field with camera and upload actions', () => {
     renderPage();
-    expect(screen.getByRole('heading', { name: /photo of yourself/i, level: 2 })).toBeInTheDocument();
-    expect(screen.getByText(/use your device camera to take a clear/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /document image/i, level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^take photo$/i })).toBeInTheDocument();
   });
 
-  it('renders identity document upload field', () => {
+  it('renders portrait image field with camera and upload actions', () => {
     renderPage();
-    expect(screen.getByRole('heading', { name: /identity document/i, level: 2 })).toBeInTheDocument();
-    expect(screen.getByText(/upload a clear photo/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /portrait image/i, level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /take selfie/i })).toBeInTheDocument();
+    expect(screen.getAllByText(/upload file/i)).toHaveLength(2);
+  });
+
+  it('opens the camera when Take selfie is clicked', async () => {
+    const stop = jest.fn();
+    const getUserMedia = jest.fn().mockResolvedValue({ getTracks: () => [{ stop }] });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia },
+      configurable: true,
+    });
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /take selfie/i }));
+
+    expect(await screen.findByRole('dialog', { name: /take a selfie/i })).toBeInTheDocument();
+    expect(getUserMedia).toHaveBeenCalledWith({ video: { facingMode: 'user' }, audio: false });
+
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(stop).toHaveBeenCalled();
+  });
+
+  it('shows a message when the camera cannot be opened', async () => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: jest.fn().mockRejectedValue(new Error('NotAllowedError')) },
+      configurable: true,
+    });
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /^take photo$/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not open your camera/i);
   });
 
   it('renders privacy notice', () => {
@@ -89,73 +122,43 @@ describe('CheckInIdentity', () => {
     expect(submitBtn).toBeDisabled();
   });
 
-  it('shows file name after selfie upload', async () => {
-    renderPage();
+  const uploadFile = (inputId: string, name: string) => {
+    const input = document.getElementById(inputId) as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(['test'], name, { type: 'image/jpeg' })] } });
+  };
 
-    const file = new File(['test'], 'selfie.jpg', { type: 'image/jpeg' });
-    const uploadLabels = screen.getAllByText(/take a photo/i);
-    const label = uploadLabels[0] as HTMLLabelElement;
-    const input = document.getElementById(label.htmlFor) as HTMLInputElement;
-    
-    // Trigger change event with file in target
-    fireEvent.change(input, { target: { files: [file] } });
+  it('shows file name and retake labels after selfie upload', () => {
+    renderPage();
+    uploadFile('selfie', 'selfie.jpg');
 
     expect(screen.getByText(/selfie\.jpg/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retake selfie/i })).toBeInTheDocument();
+    expect(screen.getByText(/replace file/i)).toBeInTheDocument();
   });
 
-  it('shows file name after identity document upload', async () => {
+  it('shows file name and retake labels after document upload', () => {
     renderPage();
-
-    const file = new File(['test'], 'passport.jpg', { type: 'image/jpeg' });
-    const uploadLabels = screen.getAllByText(/take or upload photo/i);
-    const label = uploadLabels[uploadLabels.length - 1] as HTMLLabelElement;
-    const input = document.getElementById(label.htmlFor) as HTMLInputElement;
-    
-    fireEvent.change(input, { target: { files: [file] } });
+    uploadFile('identityDocument', 'passport.jpg');
 
     expect(screen.getByText(/passport\.jpg/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retake photo/i })).toBeInTheDocument();
   });
 
-  it('enables Complete check-in button after both files uploaded', async () => {
+  it('enables Complete check-in button after both files uploaded', () => {
     renderPage();
+    uploadFile('selfie', 'selfie.jpg');
+    uploadFile('identityDocument', 'passport.jpg');
 
-    const selfieFile = new File(['test'], 'selfie.jpg', { type: 'image/jpeg' });
-    const docFile = new File(['test'], 'passport.jpg', { type: 'image/jpeg' });
-
-    const selfieLabels = screen.getAllByText(/take a photo/i);
-    const selfieLabel = selfieLabels[0] as HTMLLabelElement;
-    const selfieInput = document.getElementById(selfieLabel.htmlFor) as HTMLInputElement;
-    fireEvent.change(selfieInput, { target: { files: [selfieFile] } });
-
-    const docLabels = screen.getAllByText(/take or upload photo/i);
-    const docLabel = docLabels[docLabels.length - 1] as HTMLLabelElement;
-    const docInput = document.getElementById(docLabel.htmlFor) as HTMLInputElement;
-    fireEvent.change(docInput, { target: { files: [docFile] } });
-
-    const submitBtn = screen.getByRole('button', { name: /complete check-in/i });
-    expect(submitBtn).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: /complete check-in/i })).not.toBeDisabled();
   });
 
   it('calls completeCheckIn on successful submission', async () => {
+    const { completeCheckIn } = await import('@utils/checkIn');
     renderPage();
+    uploadFile('selfie', 'selfie.jpg');
+    uploadFile('identityDocument', 'passport.jpg');
 
-    const selfieFile = new File(['test'], 'selfie.jpg', { type: 'image/jpeg' });
-    const docFile = new File(['test'], 'passport.jpg', { type: 'image/jpeg' });
-
-    const selfieLabels = screen.getAllByText(/take a photo/i);
-    const selfieLabel = selfieLabels[0] as HTMLLabelElement;
-    const selfieInput = document.getElementById(selfieLabel.htmlFor) as HTMLInputElement;
-    fireEvent.change(selfieInput, { target: { files: [selfieFile] } });
-
-    const docLabels = screen.getAllByText(/take or upload photo/i);
-    const docLabel = docLabels[docLabels.length - 1] as HTMLLabelElement;
-    const docInput = document.getElementById(docLabel.htmlFor) as HTMLInputElement;
-    fireEvent.change(docInput, { target: { files: [docFile] } });
-
-    const submitBtn = screen.getByRole('button', { name: /complete check-in/i });
-    // Verify button is enabled and can be clicked
-    expect(submitBtn).not.toBeDisabled();
-    fireEvent.click(submitBtn);
-    // Test passes if no error is thrown during submission
+    fireEvent.click(screen.getByRole('button', { name: /complete check-in/i }));
+    expect(completeCheckIn).toHaveBeenCalledWith('enrolment-1');
   });
 });
