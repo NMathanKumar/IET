@@ -309,6 +309,51 @@ describe('apiClient', () => {
       await expect(promise).rejects.toThrow('Not found');
     });
 
+    it('preserves structured PURCHASE_LIMIT_REACHED fields on 409 ApiError', async () => {
+      const limitBody = {
+        title: 'Test purchase limit reached',
+        code: 'PURCHASE_LIMIT_REACHED',
+        nextEligibleAt: '2026-12-27T04:15:00.000Z',
+        message:
+          "You've reached the limit of 5 test purchases within 30 days. You can purchase another test from {nextEligibleAt}.",
+      };
+
+      mockFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify(limitBody), {
+          status: 409,
+          statusText: 'Conflict',
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+      await expect(apiPost('/test-takers/v1/me/enrolments', { productId: 'p1' })).rejects.toMatchObject({
+        status: 409,
+        code: 'PURCHASE_LIMIT_REACHED',
+        title: 'Test purchase limit reached',
+        nextEligibleAt: '2026-12-27T04:15:00.000Z',
+        message: limitBody.message,
+      });
+    });
+
+    it('preserves structured validationErrors on 400 ValidationError responses', async () => {
+      const validationBody = {
+        errors: ['productId: Required', 'Unrecognized key: "country"'],
+      };
+
+      mockFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify(validationBody), {
+          status: 400,
+          statusText: 'Bad Request',
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+      await expect(apiPost('/test-takers/v1/me/enrolments', {})).rejects.toMatchObject({
+        status: 400,
+        validationErrors: validationBody.errors,
+      });
+    });
+
     it('throws ApiError for network failures', async () => {
       mockFetch.mockRejectedValue(new Error('Network error'));
 

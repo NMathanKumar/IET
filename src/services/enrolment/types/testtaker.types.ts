@@ -184,6 +184,10 @@ export interface Payment {
   currency: string;
   checkoutSessionId?: string;
   paymentIntentId?: string;
+  createdOn?: string;
+  eventId?: string;
+  eventType?: string;
+  receivedOn?: string;
 }
 
 /**
@@ -257,8 +261,8 @@ export interface Enrolment {
   status: EnrolmentStatus;
   enrolmentDateTime: string; // ISO 8601 date-time
   checkInDetails?: CheckInDetails;
-  payment: Payment;
-  testWindow: TestWindow;
+  payment?: Payment;
+  testWindow?: TestWindow;
   createdOn: string; // ISO 8601 date-time
   modifiedOn: string; // ISO 8601 date-time
   createdBy: string;

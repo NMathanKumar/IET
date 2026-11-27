@@ -151,6 +151,7 @@ describe('Dashboard', () => {
         testId: 'test123',
         product: { name: 'IDP English Test' },
         status: 'CONFIRMED',
+        payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
         enrolmentDateTime: new Date().toISOString(),
         testWindow: {
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
@@ -210,13 +211,14 @@ describe('Dashboard', () => {
       isLoading: false,
     };
 
-    // Mock enrolment with pending check-in (status not CONFIRMED)
+    // Mock paid enrolment with pending check-in
     mocks.mockGetEnrolments.mockResolvedValue([
       {
         id: 'test123',
         testId: 'test123',
         product: { name: 'IDP English Test' },
-        status: 'ENROLLED', // Not CONFIRMED means check-in is incomplete
+        status: 'IN_PROGRESS',
+        payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
         enrolmentDateTime: new Date().toISOString(),
         testWindow: {
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
@@ -267,13 +269,14 @@ describe('Dashboard', () => {
       isLoading: false,
     };
 
-    // Mock enrolment with completed check-in (status is CONFIRMED)
+    // Mock enrolment with completed check-in (status is CONFIRMED) and completed payment
     mocks.mockGetEnrolments.mockResolvedValue([
       {
         id: 'test123',
         testId: 'test123',
         product: { name: 'IDP English Test' },
         status: 'CONFIRMED', // Check-in complete
+        payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
         enrolmentDateTime: new Date().toISOString(),
         testWindow: {
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
@@ -303,6 +306,7 @@ describe('Dashboard', () => {
         testId: 'test123',
         product: { name: 'IDP English Test' },
         status: 'COMPLETED',
+        payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
         enrolmentDateTime: new Date().toISOString(),
         testWindow: {
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
@@ -337,6 +341,7 @@ describe('Dashboard', () => {
         testId: 'test123',
         product: { name: 'IDP English Test' },
         status: 'COMPLETED',
+        payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
         enrolmentDateTime: new Date().toISOString(),
         testWindow: {
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),

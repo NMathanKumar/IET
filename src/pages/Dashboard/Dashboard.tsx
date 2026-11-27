@@ -4,8 +4,21 @@ import { useEffect, useState } from 'react';
 import { hasSeenGuide, markGuideSeen } from '@utils/onboarding';
 import { isCheckInComplete as isLocalCheckInComplete, startCheckIn } from '@utils/checkIn';
 import { EnrolmentService } from '@services';
-import type { TestTakerResponse, Enrolment } from '@services/enrolment';
+import type {
+  TestTakerResponse,
+  Enrolment,
+  DeferredPaymentRecoveryResult,
+} from '@services/enrolment';
 import AppIcon from '@components/AppIcon';
+import { Alert } from '@components/common/Alert';
+import { Button } from '@components/common/Button';
+import PaymentFailureCard from '@components/PaymentFailureCard';
+import {
+  isPaymentCompleted,
+  mapPaymentApiError,
+  resolveLastAttemptDate,
+  resolveTestWindowCloseDate,
+} from '@utils/paymentErrors';
 import OnboardingModal from '../Onboarding/Onboarding';
 
 export default function Dashboard() {
@@ -19,6 +32,10 @@ export default function Dashboard() {
   const [_enrolmentsError, _setEnrolmentsError] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [onboardingLoading, setOnboardingLoading] = useState(true);
+  const [recoveryNotices, setRecoveryNotices] = useState<
+    Record<string, DeferredPaymentRecoveryResult>
+  >({});
+  const [activeRecoveryId, setActiveRecoveryId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isLoading && !user) {
@@ -62,8 +79,7 @@ export default function Dashboard() {
         const data = await EnrolmentService.getEnrolments();
         setEnrolments(data || []);
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'Failed to load enrolments';
-        _setEnrolmentsError(errorMessage);
+        _setEnrolmentsError(mapPaymentApiError(error).message);
         setEnrolments([]);
       } finally {
         setEnrolmentsLoading(false);
@@ -95,6 +111,20 @@ export default function Dashboard() {
     // Run when profile state changes (loaded, failed, or remains null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile]);
+
+  const handlePendingAction = async (enrolmentId: string) => {
+    if (activeRecoveryId === enrolmentId) {
+      return;
+    }
+
+    setActiveRecoveryId(enrolmentId);
+    try {
+      const result = await EnrolmentService.resumePendingPayment(enrolmentId);
+      setRecoveryNotices((prev) => ({ ...prev, [enrolmentId]: result }));
+    } finally {
+      setActiveRecoveryId(null);
+    }
+  };
 
   // Don't render if no user (will redirect via effect)
   if (!user) {
@@ -261,17 +291,26 @@ export default function Dashboard() {
               {enrolments.map((enrolment) => {
                 // Calculate window status and step progress
                 const enrolmentDate = new Date(enrolment.enrolmentDateTime);
-                const windowCloseDate = new Date(enrolmentDate);
-                windowCloseDate.setDate(enrolmentDate.getDate() + 21);
+                const windowCloseDate = resolveTestWindowCloseDate(
+                  enrolment.testWindow?.closesOn,
+                  enrolment.enrolmentDateTime
+                );
                 const today = new Date();
                 const daysLeft = Math.ceil((windowCloseDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-                
-                const isPaymentPending = enrolment.payment?.status === 'PENDING';
+
+                // Treat only payment.status === 'COMPLETED' as proof of payment per backend contract.
+                const isPaid = isPaymentCompleted(enrolment);
+                const paymentStatus = enrolment.payment?.status;
+                const isPaymentPending = !isPaid && paymentStatus === 'PENDING';
+                const isPaymentFailed = !isPaid && paymentStatus === 'FAILED';
+                const isPaymentExpired = !isPaid && paymentStatus === 'EXPIRED';
+
                 const isCheckInComplete =
-                  enrolment.status === 'CONFIRMED' ||
-                  // Check-in has no backend API yet: CheckInIdentity stores a per-enrolment local flag.
-                  (!isPaymentPending && isLocalCheckInComplete(enrolment.id));
-                const testCompleted = enrolment.status === 'COMPLETED';
+                  isPaid &&
+                  (enrolment.status === 'CONFIRMED' ||
+                    // Check-in has no backend API yet: CheckInIdentity stores a per-enrolment local flag.
+                    isLocalCheckInComplete(enrolment.id));
+                const testCompleted = isPaid && enrolment.status === 'COMPLETED';
                 
                 // Step completion tracking (step 2 has no backend signal, so it follows test completion)
                 const step1Done = isCheckInComplete || testCompleted;
@@ -317,26 +356,49 @@ export default function Dashboard() {
                   },
                 ];
 
+                const recoveryNotice = recoveryNotices[enrolment.id];
+                const lastAttemptDate =
+                  resolveLastAttemptDate(enrolment.payment, enrolment.enrolmentDateTime) ??
+                  enrolmentDate;
+                const unpaidStatusLabel = isPaymentPending
+                  ? 'Payment pending'
+                  : isPaymentFailed
+                    ? 'Payment failed'
+                    : isPaymentExpired
+                      ? 'Payment expired'
+                      : 'Payment not confirmed';
+                const headerSubtitle = isPaid
+                  ? `Purchased ${formatDate(enrolmentDate)} · ${stepsCompleted} of 3 steps done`
+                  : `Last attempt ${formatDate(lastAttemptDate)} · ${unpaidStatusLabel}`;
+
                 return (
                   <div
                     key={enrolment.id}
-                    className="bg-white rounded-lg border border-brand-primary/40 p-7"
+                    className={`bg-white rounded-lg border border-brand-primary/40 ${isPaid ? 'p-7' : 'px-7 py-5'}`}
                   >
                     {/* Header */}
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-5 border-b border-border-subtle">
+                    <div
+                      className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 ${
+                        isPaid ? 'pb-5 border-b border-border-subtle' : ''
+                      }`}
+                    >
                       <div>
                         <h2 className="text-lg font-bold text-text-primary leading-7">
                           {enrolment.product?.name || 'IDP English Test'}
                         </h2>
-                        <p className="text-sm text-text-secondary leading-5 pt-1">
-                          Purchased {formatDate(enrolmentDate)} · {stepsCompleted} of 3 steps done
+                        <p
+                          className={`text-sm text-text-secondary leading-5 pt-1 ${
+                            isPaid ? '' : 'mb-0'
+                          }`}
+                        >
+                          {headerSubtitle}
                         </p>
                       </div>
-                      {!isPaymentPending && (
+                      {isPaid && (
                         <div className="inline-flex items-center gap-2 bg-surface-warning-light px-3 py-2 rounded-full w-fit shrink-0 text-text-primary">
                           <AppIcon name="clock" size={16} />
                           <span className="text-xs font-semibold leading-4 whitespace-nowrap">
-                            Take it by {formatDate(new Date(enrolment.testWindow?.closesOn || windowCloseDate))} · {daysLeft} days left
+                            Take it by {formatDate(windowCloseDate)} · {daysLeft} days left
                           </span>
                         </div>
                       )}
@@ -344,23 +406,87 @@ export default function Dashboard() {
 
                     {/* Payment pending */}
                     {isPaymentPending && (
-                      <div className="flex items-start gap-4 p-4 mt-6 bg-surface-warning-light border border-accent-yellow rounded-md">
-                        <div className="flex-1">
-                          <p className="text-sm font-semibold text-text-primary mb-2">
-                            Complete payment to activate your test
-                          </p>
-                          <Link
-                            to="/book"
-                            className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold no-underline transition-colors hover:bg-brand-primary-hover"
+                      <div className="flex flex-col gap-3 p-4 mt-3 bg-surface-warning-light border border-accent-yellow rounded-md">
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-semibold text-text-primary mb-1">
+                              Complete payment to activate your test
+                            </p>
+                            <p className="text-xs text-text-secondary mb-0">
+                              Payment is still pending for this test. Please do not start a duplicate purchase.
+                            </p>
+                          </div>
+                          <Button
+                            variant="primary"
+                            size="medium"
+                            className="shrink-0 whitespace-nowrap self-start sm:self-center"
+                            disabled={activeRecoveryId === enrolment.id}
+                            onClick={() => handlePendingAction(enrolment.id)}
                           >
-                            Complete payment â†’
-                          </Link>
+                            Complete payment
+                          </Button>
+                        </div>
+                        {recoveryNotice && (
+                          <Alert
+                            variant="info"
+                            title={recoveryNotice.title}
+                            closeable={false}
+                            className="text-left"
+                          >
+                            {recoveryNotice.message}
+                          </Alert>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Payment failed (card-only MVP recovery on same enrolment, no duplicate enrolment) */}
+                    {isPaymentFailed && (
+                      <PaymentFailureCard
+                        enrolmentId={enrolment.id}
+                        paymentReference={enrolment.id}
+                        product={enrolment.product}
+                        payment={enrolment.payment}
+                        paymentStatus={enrolment.payment?.status}
+                        embedded
+                      />
+                    )}
+
+                    {/* Payment expired */}
+                    {isPaymentExpired && (
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5 p-4 mt-3 bg-surface-warning-light border border-accent-yellow rounded-md">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-text-primary mb-1">
+                            Payment session expired
+                          </p>
+                          <p className="text-xs text-text-secondary mb-0">
+                            Your payment session expired before checkout was completed. Start a new purchase to book this test.
+                          </p>
+                        </div>
+                        <Link
+                          to="/book"
+                          className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 self-start sm:self-center transition-colors hover:bg-brand-primary-hover"
+                        >
+                          Start a new purchase →
+                        </Link>
+                      </div>
+                    )}
+
+                    {/* Missing or unknown payment status */}
+                    {!isPaid && !isPaymentPending && !isPaymentFailed && !isPaymentExpired && (
+                      <div className="flex items-start gap-4 p-4 mt-3 bg-surface-light border border-border-default rounded-md">
+                        <div className="flex-1">
+                          <p className="text-sm font-semibold text-text-primary mb-1">
+                            Payment not confirmed
+                          </p>
+                          <p className="text-xs text-text-secondary mb-0">
+                            We could not confirm a completed payment for this test yet. Please check again shortly or contact support before starting another purchase.
+                          </p>
                         </div>
                       </div>
                     )}
 
-                    {/* Steps */}
-                    {!isPaymentPending && (
+                    {/* Steps (only shown when payment.status === 'COMPLETED') */}
+                    {isPaid && (
                       <>
                         <ol className="list-none m-0 p-0 pt-6">
                           {steps.map((step, index) => {
@@ -463,6 +589,6 @@ export default function Dashboard() {
             </div>
           </div>
         )}
-      </>
-    );
-  }
+    </>
+  );
+}

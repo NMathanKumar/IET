@@ -2,10 +2,12 @@ import { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@components/common/Button';
 import { Card } from '@components/common/Card';
+import PaymentFailureCard from '@components/PaymentFailureCard';
 import { EnrolmentService } from '@services';
 import type { Enrolment } from '@services/enrolment';
 import { PENDING_ENROLMENT_KEY } from '../Checkout/Checkout';
 import { startCheckIn } from '@utils/checkIn';
+import { isPaymentCompleted, mapPaymentApiError } from '@utils/paymentErrors';
 
 // Stripe redirects before its webhook marks the payment COMPLETED, so poll while PENDING.
 const POLL_INTERVAL_MS = 2500;
@@ -13,12 +15,16 @@ const MAX_POLL_ATTEMPTS = 12;
 const TEST_WINDOW_DAYS = 21;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+type ErrorMode = 'pending' | 'expired' | 'generic';
+
 export default function PurchaseReturn() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
-  const [errorTitle, setErrorTitle] = useState<string>('Payment failed');
+  const [errorTitle, setErrorTitle] = useState<string>('Payment verification failed');
+  const [errorMode, setErrorMode] = useState<ErrorMode>('generic');
+  const [failedEnrolment, setFailedEnrolment] = useState<Enrolment | null>(null);
   const [success, setSuccess] = useState<boolean>(false);
   const [enrolment, setEnrolment] = useState<Enrolment | null>(null);
 
@@ -26,8 +32,9 @@ export default function PurchaseReturn() {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const fail = (message: string, title = 'Payment failed') => {
+    const fail = (message: string, title = 'Payment problem', mode: ErrorMode = 'generic') => {
       if (cancelled) return;
+      setErrorMode(mode);
       setErrorTitle(title);
       setError(message);
       setLoading(false);
@@ -36,10 +43,15 @@ export default function PurchaseReturn() {
     const checkoutSessionId = searchParams.get('session_id');
 
     // Retry until attempts run out; otherwise show the given final message.
-    const retryOr = (attempt: number, message: string, title?: string) => {
+    const retryOr = (
+      attempt: number,
+      message: string,
+      title = 'Payment problem',
+      mode: ErrorMode = 'generic'
+    ) => {
       if (cancelled) return;
       if (attempt + 1 >= MAX_POLL_ATTEMPTS) {
-        fail(message, title);
+        fail(message, title, mode);
         return;
       }
       timer = setTimeout(() => verifyPayment(attempt + 1), POLL_INTERVAL_MS);
@@ -47,7 +59,7 @@ export default function PurchaseReturn() {
 
     const verifyPayment = async (attempt: number) => {
       if (!checkoutSessionId) {
-        fail('Payment session ID not found. Please contact support.');
+        fail('Payment session ID not found. Please check your dashboard.');
         return;
       }
 
@@ -55,8 +67,14 @@ export default function PurchaseReturn() {
       try {
         enrolments = await EnrolmentService.getEnrolments();
       } catch (err) {
-        // Right after the Stripe redirect the auth session may not be restored yet.
-        retryOr(attempt, err instanceof Error ? err.message : 'Failed to verify payment');
+        const mapped = mapPaymentApiError(err);
+        // Fail fast on non-transient auth/not-found/validation errors; poll transient network/server errors.
+        if (mapped.kind === 'unauthorized' || mapped.kind === 'not-found' || mapped.kind === 'validation') {
+          fail(mapped.message, mapped.title);
+          return;
+        }
+        // Right after the Stripe redirect the session/response may settle briefly.
+        retryOr(attempt, mapped.message, mapped.title);
         return;
       }
       if (cancelled) return;
@@ -68,36 +86,40 @@ export default function PurchaseReturn() {
         enrolments.find((e: Enrolment) => pendingEnrolmentId !== null && e.id === pendingEnrolmentId);
 
       if (!matchedEnrolment) {
-        // eslint-disable-next-line no-console
-        console.warn('[PurchaseReturn] no enrolment match', {
-          checkoutSessionId,
-          pendingEnrolmentId,
-          enrolments: enrolments.map((e) => ({ id: e.id, payment: e.payment })),
-        });
         // The backend may not have linked the checkout session to the enrolment yet.
-        retryOr(attempt, 'Could not find your payment. Please contact support.');
+        retryOr(attempt, 'Could not find your payment. Please check your dashboard.');
+        return;
+      }
+
+      if (isPaymentCompleted(matchedEnrolment)) {
+        sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
+        setEnrolment(matchedEnrolment);
+        setSuccess(true);
+        setLoading(false);
         return;
       }
 
       const status = matchedEnrolment.payment?.status;
 
-      if (status === 'COMPLETED') {
-        sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
-        setEnrolment(matchedEnrolment);
-        setSuccess(true);
-        setLoading(false);
-      } else if (status === 'PENDING') {
+      if (status === 'PENDING') {
         retryOr(
           attempt,
           'Your payment is still being confirmed. Check your dashboard in a few minutes.',
-          'Still processing'
+          'Still processing',
+          'pending'
         );
       } else if (status === 'FAILED') {
-        fail('Payment failed. Please try again.');
+        setFailedEnrolment(matchedEnrolment);
+        setLoading(false);
       } else if (status === 'EXPIRED') {
-        fail('Payment session expired. Please start a new purchase.');
+        sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
+        fail(
+          'Your payment session expired before payment was completed. Please start a new purchase to book your test.',
+          'Payment session expired',
+          'expired'
+        );
       } else {
-        fail('Payment verification failed. Please contact support.');
+        fail('We could not verify your payment status. Please check your dashboard.');
       }
     };
 
@@ -121,7 +143,23 @@ export default function PurchaseReturn() {
     );
   }
 
-  // Error state
+  // Dedicated Payment Failure state (FAILED)
+  if (failedEnrolment) {
+    return (
+      <div className="flex items-center justify-center min-h-screen px-4 py-6">
+        <PaymentFailureCard
+          enrolmentId={failedEnrolment.id}
+          paymentReference={failedEnrolment.id}
+          product={failedEnrolment.product}
+          payment={failedEnrolment.payment}
+          paymentStatus={failedEnrolment.payment?.status}
+          onGoToDashboard={() => navigate('/dashboard', { replace: true })}
+        />
+      </div>
+    );
+  }
+
+  // Error state (EXPIRED / PENDING timeout / generic verification issue)
   if (error) {
     return (
       <div className="flex items-center justify-center min-h-screen px-4 py-6">
@@ -137,20 +175,24 @@ export default function PurchaseReturn() {
             <p className="text-[13px] text-slate mb-6">{error}</p>
 
             <div className="w-full flex flex-col gap-2.5">
+              {errorMode === 'expired' && (
+                <Button
+                  variant="primary"
+                  size="medium"
+                  fullWidth
+                  onClick={() => navigate('/book', { replace: true })}
+                >
+                  Start a new purchase
+                </Button>
+              )}
               <Button
-                variant="primary"
+                variant={errorMode === 'expired' ? 'secondary' : 'primary'}
                 size="medium"
                 fullWidth
                 onClick={() => navigate('/dashboard', { replace: true })}
               >
                 Dashboard
               </Button>
-              <button
-                onClick={() => navigate('/book', { replace: true })}
-                className="w-full px-6 py-2.5 rounded-lg border-2 border-brand-primary text-brand-primary text-[12px] font-black hover:bg-brand-primary hover:text-white transition duration-200"
-              >
-                Try again
-              </button>
             </div>
           </div>
         </div>
@@ -158,7 +200,7 @@ export default function PurchaseReturn() {
     );
   }
 
-  // Success state
+  // Success state (unchanged from confirmed baseline)
   if (success && enrolment) {
     // The test window closes 21 days after confirmation; fall back to that if the API omits it.
     const closesOn = enrolment.testWindow?.closesOn

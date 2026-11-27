@@ -5,7 +5,15 @@ import { EmbeddedCheckoutProvider, EmbeddedCheckout } from '@stripe/react-stripe
 import { Button } from '@components/common/Button';
 import { Card } from '@components/common/Card';
 import { EnrolmentService } from '@services';
+import type { PaymentSession } from '@services/enrolment';
 import type { Product } from '@types';
+import {
+  PENDING_ENROLMENT_KEY,
+  mapPaymentApiError,
+  mapStripeLoadError,
+  toCheckoutProduct,
+  type PaymentUiError,
+} from '@utils/paymentErrors';
 
 const CHECKOUT_FEATURES = [
   'A clear score, mapped to CEFR',
@@ -14,82 +22,193 @@ const CHECKOUT_FEATURES = [
   'Certified in days',
 ];
 
-export const PENDING_ENROLMENT_KEY = 'pendingEnrolmentId';
+export { PENDING_ENROLMENT_KEY };
+
+interface CheckoutLocationState {
+  product?: Product;
+  enrolmentId?: string;
+  paymentSession?: PaymentSession;
+  isRecovery?: boolean;
+}
 
 export default function Checkout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PaymentUiError | null>(null);
+  const [missingProduct, setMissingProduct] = useState<boolean>(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [stripePromise, setStripePromise] = useState<Awaited<ReturnType<typeof loadStripe>> | null>(null);
   const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [paymentReady, setPaymentReady] = useState<boolean>(false);
-  const hasCreatedEnrolment = useRef<boolean>(false);
+  const hasInitializedCheckout = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
 
   useEffect(() => {
-    // Get product from navigation state
-    const state = location.state as { product?: Product } | null;
-    const product = state?.product;
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
-    if (!product) {
-      setError('No product selected for purchase');
-      return;
-    }
-
-    setSelectedProduct(product);
-
-    // Create enrolment only once
-    if (!hasCreatedEnrolment.current) {
-      hasCreatedEnrolment.current = true;
-      createEnrolment(product.id);
-    }
-  }, [location.state]);
-
-  const createEnrolment = async (productId: string) => {
-    setLoading(true);
-    setError(null);
-
+  const mountStripeCheckout = async (session: PaymentSession) => {
     try {
-      const enrolment = await EnrolmentService.createEnrolment({
-        productId: productId,
-      });
-
-      if (enrolment) {
-        // Lets PurchaseReturn find this enrolment after the Stripe redirect.
-        sessionStorage.setItem(PENDING_ENROLMENT_KEY, enrolment.id);
-        await createPaymentSession(enrolment.id);
-      } else {
-        setError('Failed to create enrolment');
-        setLoading(false);
+      const stripe = await loadStripe(session.publishableKey);
+      if (!isMountedRef.current) {
+        return;
       }
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to create enrolment';
-      setError(errorMessage);
+      setStripePromise(stripe);
+      setClientSecret(session.clientSecret);
+      setPaymentReady(true);
+      setLoading(false);
+    } catch {
+      if (!isMountedRef.current) {
+        return;
+      }
+      setError(mapStripeLoadError());
       setLoading(false);
     }
   };
 
-  const createPaymentSession = async (enrolmentId: string) => {
-    try {
-      const session = await EnrolmentService.createPaymentSession(enrolmentId);
+  useEffect(() => {
+    if (hasInitializedCheckout.current) {
+      return;
+    }
 
-      if (session) {
-        // Initialize Stripe with the publishableKey from backend
-        const stripe = await loadStripe(session.publishableKey);
-        setStripePromise(stripe);
-        
-        // Store clientSecret for Embedded Checkout
-        setClientSecret(session.clientSecret);
-        setPaymentReady(true);
-        setLoading(false);
-      } else {
-        setError('Failed to create payment session');
-        setLoading(false);
+    const state = location.state as CheckoutLocationState | null;
+    const product = state?.product;
+
+    // Recovery flow: mount Stripe Embedded Checkout using the session created for an existing
+    // enrolment, then strip the secret from history state so page refresh cannot create another session.
+    if (state?.paymentSession) {
+      const session = state.paymentSession;
+      const recoveryEnrolmentId = state.enrolmentId || session.enrolmentId;
+      if (!recoveryEnrolmentId || !session.clientSecret || !session.publishableKey) {
+        setError(mapPaymentApiError(null));
+        return;
       }
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to create payment session';
-      setError(errorMessage);
+
+      hasInitializedCheckout.current = true;
+      const resolvedProduct = product ?? toCheckoutProduct();
+      setSelectedProduct(resolvedProduct);
+      setLoading(true);
+      setError(null);
+      setMissingProduct(false);
+      sessionStorage.setItem(PENDING_ENROLMENT_KEY, recoveryEnrolmentId);
+      navigate('/checkout', {
+        replace: true,
+        state: {
+          product: resolvedProduct,
+          enrolmentId: recoveryEnrolmentId,
+          isRecovery: true,
+        },
+      });
+      void mountStripeCheckout(session);
+      return;
+    }
+
+    // Prevent creating duplicate enrolments or payment sessions if the page is refreshed.
+    if (state?.enrolmentId) {
+      if (product) {
+        setSelectedProduct(product);
+      }
+      setError(
+        state.isRecovery
+          ? {
+              kind: 'unknown',
+              title: 'Payment attempt already started',
+              message:
+                'Your payment retry session cannot be resumed after refreshing this page. Please check your dashboard before trying again.',
+              canStartNewPurchase: false,
+            }
+          : {
+              kind: 'unknown',
+              title: 'Checkout already started',
+              message:
+                'You have already started payment for this test. Please check your dashboard before attempting another purchase.',
+              canStartNewPurchase: false,
+            }
+      );
+      return;
+    }
+
+    if (!product) {
+      setMissingProduct(true);
+      setError({
+        kind: 'validation',
+        title: 'Failed to load checkout',
+        message: 'No product selected for purchase',
+        canStartNewPurchase: true,
+      });
+      return;
+    }
+
+    setSelectedProduct(product);
+    hasInitializedCheckout.current = true;
+    void startCheckout(product);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.state]);
+
+  const startCheckout = async (product: Product) => {
+    setLoading(true);
+    setError(null);
+    setMissingProduct(false);
+
+    let createdEnrolmentId: string;
+    try {
+      const enrolment = await EnrolmentService.createEnrolment({
+        productId: product.id,
+      });
+
+      if (!isMountedRef.current) {
+        return;
+      }
+
+      if (!enrolment) {
+        setError(mapPaymentApiError(null));
+        setLoading(false);
+        return;
+      }
+
+      createdEnrolmentId = enrolment.id;
+      // Record enrolment id so PurchaseReturn can verify it and page refresh avoids duplicate creation.
+      sessionStorage.setItem(PENDING_ENROLMENT_KEY, createdEnrolmentId);
+      navigate('/checkout', {
+        replace: true,
+        state: { product, enrolmentId: createdEnrolmentId },
+      });
+    } catch (err) {
+      if (!isMountedRef.current) {
+        return;
+      }
+      setError(mapPaymentApiError(err));
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const session = await EnrolmentService.createPaymentSession(createdEnrolmentId);
+
+      if (!isMountedRef.current) {
+        return;
+      }
+
+      if (!session) {
+        setError(mapPaymentApiError(null));
+        setLoading(false);
+        return;
+      }
+
+      await mountStripeCheckout(session);
+    } catch (err) {
+      if (!isMountedRef.current) {
+        return;
+      }
+      const mapped = mapPaymentApiError(err);
+      if (mapped.kind === 'already-paid') {
+        sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
+      }
+      setError(mapped);
       setLoading(false);
     }
   };
@@ -123,17 +242,26 @@ export default function Checkout() {
               </div>
               <div className="flex-1">
                 <h2 className="text-[18px] font-black text-brand-red mb-2">
-                  Failed to load checkout
+                  {error.title}
                 </h2>
                 <p className="text-[14px] text-brand-red mb-4">
-                  {error}
+                  {error.message}
                 </p>
-                <button
-                  onClick={() => navigate('/book', { replace: true })}
-                  className="inline-block px-6 py-2 rounded-lg bg-brand-primary text-white text-[13px] font-black no-underline hover:opacity-90 transition"
-                >
-                  Back to test selection
-                </button>
+                {missingProduct ? (
+                  <button
+                    onClick={() => navigate('/book', { replace: true })}
+                    className="inline-block px-6 py-2 rounded-lg bg-brand-primary text-white text-[13px] font-black no-underline hover:opacity-90 transition"
+                  >
+                    Back to test selection
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => navigate('/dashboard', { replace: true })}
+                    className="inline-block px-6 py-2 rounded-lg bg-brand-primary text-white text-[13px] font-black no-underline hover:opacity-90 transition"
+                  >
+                    Go to Dashboard
+                  </button>
+                )}
               </div>
             </div>
           </div>
