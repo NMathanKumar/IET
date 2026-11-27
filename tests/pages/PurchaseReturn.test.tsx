@@ -213,7 +213,8 @@ describe('PurchaseReturn Page', () => {
       renderComponent();
       await runAllPollAttempts();
 
-      expect(screen.getByText(/api request failed/i)).toBeInTheDocument();
+      expect(screen.getByText(/unable to complete payment/i)).toBeInTheDocument();
+      expect(screen.queryByText(/api request failed/i)).not.toBeInTheDocument();
     });
 
     it('shows specific error when payment status is PENDING', async () => {
@@ -253,6 +254,10 @@ describe('PurchaseReturn Page', () => {
         const paymentFailedElement = screen.queryAllByText(/payment failed/i)[0];
         expect(paymentFailedElement).toBeInTheDocument();
       });
+      expect(screen.getByRole('button', { name: /^try again$/i })).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /use a different payment method/i })
+      ).toBeInTheDocument();
     });
 
     it('shows specific error when payment status is EXPIRED', async () => {
@@ -270,8 +275,13 @@ describe('PurchaseReturn Page', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText(/payment session expired/i)).toBeInTheDocument();
+        expect(
+          screen.getByRole('heading', { name: /payment session expired/i })
+        ).toBeInTheDocument();
       });
+      expect(
+        screen.getByRole('button', { name: /start a new purchase/i })
+      ).toBeInTheDocument();
     });
 
     it('displays "Dashboard" button in error state', async () => {
@@ -283,13 +293,14 @@ describe('PurchaseReturn Page', () => {
       });
     });
 
-    it('displays "Try again" button in error state', async () => {
+    it('does not show generic "Try again" purchase button when session_id is missing', async () => {
       const { render: renderComponent } = renderPage(null);
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /dashboard/i })).toBeInTheDocument();
       });
+      expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
     });
 
     it('navigates to dashboard on "Dashboard" click', async () => {
@@ -303,12 +314,22 @@ describe('PurchaseReturn Page', () => {
       });
     });
 
-    it('navigates to book page on "Try again" click', async () => {
-      const { render: renderComponent, navigate } = renderPage(null);
+    it('navigates to book page on "Start a new purchase" click when expired', async () => {
+      jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
+        {
+          id: 'enrol-123',
+          payment: {
+            checkoutSessionId: 'cs_test_123',
+            status: 'EXPIRED',
+          },
+        },
+      ] as any);
+
+      const { render: renderComponent, navigate } = renderPage('cs_test_123');
       renderComponent();
 
       await waitFor(() => {
-        const button = screen.getByRole('button', { name: /try again/i });
+        const button = screen.getByRole('button', { name: /start a new purchase/i });
         button.click();
         expect(navigate).toHaveBeenCalledWith('/book', { replace: true });
       });

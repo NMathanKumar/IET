@@ -1,0 +1,262 @@
+import { ApiError } from '@services/apiClient';
+import { EnrolmentStatus, PaymentStatus } from '@services/enrolment/types/shared.types';
+import {
+  buildSupportMailtoHref,
+  formatLocalDateDDMMYYYY,
+  formatPurchaseLimitMessage,
+  isPaymentCompleted,
+  mapPaymentApiError,
+  mapStripeLoadError,
+  PURCHASE_LIMIT_REACHED_CODE,
+  resolveLastAttemptDate,
+  resolveTestWindowCloseDate,
+  SUPPORT_EMAIL,
+  toCheckoutProduct,
+} from '@utils/paymentErrors';
+
+describe('paymentErrors', () => {
+  describe('isPaymentCompleted', () => {
+    it('returns true only when payment.status is COMPLETED (even if enrolment is IN_PROGRESS)', () => {
+      expect(
+        isPaymentCompleted({
+          payment: {
+            provider: 'STRIPE',
+            status: PaymentStatus.COMPLETED,
+            amount: 89,
+            currency: 'AUD',
+          },
+        })
+      ).toBe(true);
+    });
+
+    it.each([
+      ['missing payment', undefined],
+      ['PENDING', { provider: 'STRIPE' as const, status: PaymentStatus.PENDING, amount: 89, currency: 'AUD' }],
+      ['FAILED', { provider: 'STRIPE' as const, status: PaymentStatus.FAILED, amount: 89, currency: 'AUD' }],
+      ['EXPIRED', { provider: 'STRIPE' as const, status: PaymentStatus.EXPIRED, amount: 89, currency: 'AUD' }],
+    ])('returns false when payment is %s', (_label, payment) => {
+      expect(isPaymentCompleted({ payment })).toBe(false);
+    });
+
+    it('does not treat CONFIRMED or COMPLETED enrolment without completed payment as paid', () => {
+      const confirmedWithoutPayment = {
+        status: EnrolmentStatus.CONFIRMED,
+        payment: undefined,
+      };
+      const completedWithoutCompletedPayment = {
+        status: EnrolmentStatus.COMPLETED,
+        payment: {
+          provider: 'STRIPE' as const,
+          status: PaymentStatus.PENDING,
+          amount: 89,
+          currency: 'AUD',
+        },
+      };
+
+      expect(isPaymentCompleted(confirmedWithoutPayment)).toBe(false);
+      expect(isPaymentCompleted(completedWithoutCompletedPayment)).toBe(false);
+    });
+  });
+
+  describe('formatLocalDateDDMMYYYY', () => {
+    it('formats ISO date strings as DD/MM/YYYY in local timezone', () => {
+      const target = new Date(2026, 11, 27, 15, 30, 0); // 27 Dec 2026 local
+      expect(formatLocalDateDDMMYYYY(target.toISOString())).toBe('27/12/2026');
+
+      const singleDigit = new Date(2026, 0, 5, 9, 0, 0); // 05 Jan 2026 local
+      expect(formatLocalDateDDMMYYYY(singleDigit.toISOString())).toBe('05/01/2026');
+    });
+
+    it('returns null for missing or invalid date strings', () => {
+      expect(formatLocalDateDDMMYYYY(undefined)).toBeNull();
+      expect(formatLocalDateDDMMYYYY('not-a-date')).toBeNull();
+    });
+  });
+
+  describe('formatPurchaseLimitMessage', () => {
+    it('replaces {nextEligibleAt} placeholder with DD/MM/YYYY local date', () => {
+      const target = new Date(2026, 6, 4, 12, 0, 0); // 04/07/2026 local
+      const result = formatPurchaseLimitMessage(
+        "You've reached the limit of 5 test purchases within 30 days. You can purchase another test from {nextEligibleAt}.",
+        target.toISOString()
+      );
+      expect(result).toBe(
+        "You've reached the limit of 5 test purchases within 30 days. You can purchase another test from 04/07/2026."
+      );
+    });
+
+    it('falls back cleanly when nextEligibleAt is invalid', () => {
+      const result = formatPurchaseLimitMessage(
+        "You've reached the limit of 5 test purchases within 30 days. You can purchase another test from {nextEligibleAt}.",
+        'invalid'
+      );
+      expect(result).not.toContain('{nextEligibleAt}');
+      expect(result).toMatch(/5 test purchases within 30 days/i);
+    });
+  });
+
+  describe('mapPaymentApiError', () => {
+    it('preserves 409 PURCHASE_LIMIT_REACHED title, message, and local DD/MM/YYYY date', () => {
+      const target = new Date(2026, 2, 9, 10, 0, 0); // 09/03/2026 local
+      const err = new ApiError(
+        409,
+        'Conflict',
+        "You've reached the limit of 5 test purchases within 30 days. You can purchase another test from {nextEligibleAt}.",
+        {
+          title: 'Test purchase limit reached',
+          code: PURCHASE_LIMIT_REACHED_CODE,
+          nextEligibleAt: target.toISOString(),
+        }
+      );
+
+      const mapped = mapPaymentApiError(err);
+      expect(mapped.kind).toBe('purchase-limit');
+      expect(mapped.title).toBe('Test purchase limit reached');
+      expect(mapped.nextEligibleDateLabel).toBe('09/03/2026');
+      expect(mapped.message).toContain('09/03/2026');
+      expect(mapped.message).not.toContain('{nextEligibleAt}');
+      expect(mapped.canStartNewPurchase).toBe(false);
+    });
+
+    it('maps already-paid 409 conflict without allowing new purchase', () => {
+      const err = new ApiError(409, 'Conflict', 'The enrolment is already paid', {
+        message: 'The enrolment is already paid',
+      });
+
+      const mapped = mapPaymentApiError(err);
+      expect(mapped.kind).toBe('already-paid');
+      expect(mapped.title).toMatch(/already completed/i);
+      expect(mapped.message).toMatch(/already been paid/i);
+      expect(mapped.canStartNewPurchase).toBe(false);
+    });
+
+    it('sanitizes 5xx, network, and raw technical errors', () => {
+      const serverErr = new ApiError(500, 'Internal Server Error', 'DynamoDB timeout arn:aws:xyz');
+      const netErr = new ApiError(0, 'Network Error', 'Failed to fetch https://internal');
+      const rawErr = new Error('Unexpected SQL syntax near SELECT *');
+
+      for (const candidate of [serverErr, netErr, rawErr]) {
+        const mapped = mapPaymentApiError(candidate);
+        expect(mapped.message).not.toMatch(/dynamodb|arn:aws|https:\/\/internal|sql/i);
+        expect(mapped.canStartNewPurchase).toBe(false);
+      }
+    });
+
+    it('maps 401 unauthorized cleanly', () => {
+      const err = new ApiError(401, 'Unauthorized', 'Invalid JWT token');
+      const mapped = mapPaymentApiError(err);
+      expect(mapped.kind).toBe('unauthorized');
+      expect(mapped.message).not.toContain('JWT');
+    });
+
+    it('maps 429 rate-limit responses safely without exposing raw provider error codes', () => {
+      const err = new ApiError(429, 'Too Many Requests', 'stripe_rate_limit_exceeded: card_velocity', {
+        code: 'RATE_LIMIT_EXCEEDED',
+      });
+
+      const mapped = mapPaymentApiError(err);
+      expect(mapped.kind).toBe('rate-limit');
+      expect(mapped.title).toMatch(/too many payment attempts/i);
+      expect(mapped.message).toMatch(/wait a moment/i);
+      expect(mapped.message).not.toMatch(/stripe_rate_limit|card_velocity/i);
+      expect(mapped.canStartNewPurchase).toBe(false);
+    });
+  });
+
+  describe('mapStripeLoadError', () => {
+    it('returns sanitized stripe-load UI error', () => {
+      const mapped = mapStripeLoadError();
+      expect(mapped.kind).toBe('stripe-load');
+      expect(mapped.title).toBe('Failed to load checkout');
+      expect(mapped.message).toMatch(/could not load the secure payment form/i);
+    });
+  });
+
+  describe('resolveLastAttemptDate', () => {
+    it('prefers payment.receivedOn over payment.createdOn and enrolmentDateTime', () => {
+      const resolved = resolveLastAttemptDate(
+        {
+          receivedOn: '2026-11-27T12:00:00Z',
+          createdOn: '2026-11-26T12:00:00Z',
+        },
+        '2026-11-25T12:00:00Z'
+      );
+
+      expect(resolved?.toISOString()).toBe('2026-11-27T12:00:00.000Z');
+    });
+
+    it('falls back to payment.createdOn and then enrolmentDateTime', () => {
+      expect(
+        resolveLastAttemptDate({ createdOn: '2026-11-26T12:00:00Z' }, '2026-11-25T12:00:00Z')?.toISOString()
+      ).toBe('2026-11-26T12:00:00.000Z');
+      expect(resolveLastAttemptDate(undefined, '2026-11-25T12:00:00Z')?.toISOString()).toBe(
+        '2026-11-25T12:00:00.000Z'
+      );
+      expect(resolveLastAttemptDate({ receivedOn: 'invalid' }, 'invalid')).toBeNull();
+    });
+  });
+
+  describe('resolveTestWindowCloseDate', () => {
+    it('uses testWindow.closesOn when valid', () => {
+      const closeDate = resolveTestWindowCloseDate(
+        '2026-12-10T00:00:00.000Z',
+        '2026-11-01T00:00:00.000Z'
+      );
+
+      expect(closeDate.toISOString()).toBe('2026-12-10T00:00:00.000Z');
+    });
+
+    it('falls back to 21 days after enrolmentDateTime when closesOn is omitted', () => {
+      const closeDate = resolveTestWindowCloseDate(undefined, '2026-11-01T00:00:00.000Z');
+      expect(closeDate.toISOString()).toBe('2026-11-22T00:00:00.000Z');
+    });
+  });
+
+  describe('buildSupportMailtoHref', () => {
+    it('builds support mailto href with payment reference', () => {
+      expect(buildSupportMailtoHref('enrol-123')).toContain(`mailto:${SUPPORT_EMAIL}?subject=`);
+      expect(buildSupportMailtoHref('enrol-123')).toContain('enrol-123');
+      expect(buildSupportMailtoHref()).toBe(`mailto:${SUPPORT_EMAIL}`);
+    });
+  });
+
+  describe('toCheckoutProduct', () => {
+    it('returns full Product unchanged when fees array is already present', () => {
+      const fullProduct = {
+        id: 'prod-1',
+        name: 'HST',
+        description: 'Academic test',
+        status: 'ACTIVE' as const,
+        fees: [{ country: 'AUS', currency: 'AUD', basePrice: 89 }],
+      };
+
+      expect(toCheckoutProduct(fullProduct)).toBe(fullProduct);
+    });
+
+    it('normalizes ProductSnapshot from an enrolment into Product shape', () => {
+      const snapshot = {
+        id: 'prod-snap',
+        name: 'HST',
+        fee: { country: 'IND', currency: 'INR', basePrice: 4500 },
+      };
+
+      expect(toCheckoutProduct(snapshot)).toEqual({
+        id: 'prod-snap',
+        name: 'HST',
+        description: '',
+        status: 'ACTIVE',
+        fees: [{ country: 'IND', currency: 'INR', basePrice: 4500 }],
+      });
+    });
+
+    it('falls back safely when product snapshot is missing', () => {
+      expect(toCheckoutProduct(undefined, { amount: 95, currency: 'USD' })).toEqual({
+        id: '',
+        name: 'IDP English Test',
+        description: '',
+        status: 'ACTIVE',
+        fees: [{ country: 'AUS', currency: 'USD', basePrice: 95 }],
+      });
+    });
+  });
+});

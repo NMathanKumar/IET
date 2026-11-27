@@ -22,7 +22,21 @@ export interface ApiResponse<T = unknown> {
   statusText: string;
 }
 
+export interface ApiErrorPayload {
+  message?: string;
+  code?: string;
+  title?: string;
+  nextEligibleAt?: string;
+  errors?: string[];
+  [key: string]: unknown;
+}
+
 export class ApiError extends Error {
+  public readonly code?: string;
+  public readonly title?: string;
+  public readonly nextEligibleAt?: string;
+  public readonly validationErrors?: string[];
+
   constructor(
     public readonly status: number,
     public readonly statusText: string,
@@ -31,6 +45,25 @@ export class ApiError extends Error {
   ) {
     super(message);
     this.name = 'ApiError';
+
+    if (typeof details === 'object' && details !== null) {
+      const payload = details as Record<string, unknown>;
+      if (typeof payload.code === 'string') {
+        this.code = payload.code;
+      }
+      if (typeof payload.title === 'string') {
+        this.title = payload.title;
+      }
+      if (typeof payload.nextEligibleAt === 'string') {
+        this.nextEligibleAt = payload.nextEligibleAt;
+      }
+      if (Array.isArray(payload.errors)) {
+        const errors = payload.errors.filter((item): item is string => typeof item === 'string');
+        if (errors.length > 0) {
+          this.validationErrors = errors;
+        }
+      }
+    }
   }
 }
 
@@ -209,17 +242,23 @@ export async function apiRequest<T = unknown>(
   }
 
   if (!isSuccessStatus(response.status)) {
-    const errorMessage =
+    const payload =
       typeof responseJson === 'object' && responseJson !== null
-        ? (responseJson as Record<string, unknown>).message
+        ? (responseJson as Record<string, unknown>)
         : undefined;
+    const rawMessage = payload?.message;
+    const rawErrors = Array.isArray(payload?.errors)
+      ? payload.errors.filter((item): item is string => typeof item === 'string')
+      : [];
 
-    throw new ApiError(
-      response.status,
-      response.statusText,
-      typeof errorMessage === 'string' ? errorMessage : response.statusText || 'An error occurred',
-      responseJson
-    );
+    const resolvedMessage =
+      typeof rawMessage === 'string' && rawMessage.length > 0
+        ? rawMessage
+        : rawErrors.length > 0
+          ? rawErrors.join('; ')
+          : response.statusText || 'An error occurred';
+
+    throw new ApiError(response.status, response.statusText, resolvedMessage, responseJson);
   }
 
   return {

@@ -4,7 +4,12 @@
  */
 
 import { apiRequest } from '@services/apiClient';
-import { createPaymentSession } from '@services/enrolment/payment';
+import {
+  createPaymentSession,
+  resumePendingPayment,
+  retryFailedPayment,
+} from '@services/enrolment/payment';
+import { PaymentStatus } from '@services/enrolment/types/shared.types';
 
 // Mock apiRequest
 jest.mock('@services/apiClient');
@@ -90,6 +95,81 @@ describe('Payment Service', () => {
       await expect(createPaymentSession(mockEnrolmentId)).rejects.toMatchObject({
         message: 'The enrolment is already paid',
       });
+    });
+  });
+
+  describe('payment recovery service (MSP-332)', () => {
+    const mockEnrolmentId = '550e8400-e29b-41d4-a716-446655440000';
+    const mockRetrySession = {
+      enrolmentId: mockEnrolmentId,
+      checkoutSessionId: 'cs_retry_xyz',
+      clientSecret: 'cs_secret_retry',
+      publishableKey: 'pk_test_retry',
+      status: 'PENDING',
+    };
+
+    it('retryFailedPayment calls POST /payments for the existing enrolment when retrying same card', async () => {
+      (apiRequest as any).mockResolvedValue({
+        data: mockRetrySession,
+        status: 200,
+        statusText: 'OK',
+      });
+
+      const result = await retryFailedPayment(
+        mockEnrolmentId,
+        'retry-same-card',
+        PaymentStatus.FAILED
+      );
+
+      expect(apiRequest).toHaveBeenCalledWith(
+        `/test-takers/v1/me/enrolments/${mockEnrolmentId}/payments`,
+        'POST',
+        undefined
+      );
+      expect(result).toEqual(mockRetrySession);
+    });
+
+    it('retryFailedPayment calls POST /payments for the same enrolment when using a different card', async () => {
+      (apiRequest as any).mockResolvedValue({
+        data: mockRetrySession,
+        status: 200,
+        statusText: 'OK',
+      });
+
+      const result = await retryFailedPayment(
+        mockEnrolmentId,
+        'different-card',
+        PaymentStatus.FAILED
+      );
+
+      expect(apiRequest).toHaveBeenCalledWith(
+        `/test-takers/v1/me/enrolments/${mockEnrolmentId}/payments`,
+        'POST',
+        undefined
+      );
+      expect(result).toEqual(mockRetrySession);
+    });
+
+    it.each([PaymentStatus.COMPLETED, PaymentStatus.EXPIRED, PaymentStatus.PENDING])(
+      'retryFailedPayment blocks payment call when payment status is %s',
+      async (status) => {
+        await expect(
+          retryFailedPayment(mockEnrolmentId, 'retry-same-card', status)
+        ).rejects.toThrow(/only available for failed payments/i);
+
+        expect(apiRequest).not.toHaveBeenCalled();
+      }
+    );
+
+    it('resumePendingPayment remains disabled without calling POST /payments', async () => {
+      const result = await resumePendingPayment(mockEnrolmentId);
+
+      expect(result).toMatchObject({
+        enrolmentId: mockEnrolmentId,
+        action: 'resume-pending',
+        supported: false,
+      });
+      expect(apiRequest).not.toHaveBeenCalled();
     });
   });
 });

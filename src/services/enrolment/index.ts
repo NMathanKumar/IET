@@ -17,7 +17,16 @@
 
 // Re-export functions from enrolment service
 export { createEnrolment, getEnrolments, updateCheckInDetails } from './enrolment';
-export { createPaymentSession } from './payment';
+export {
+  createPaymentSession,
+  retryFailedPayment,
+  resumePendingPayment,
+} from './payment';
+export type {
+  PaymentRetryAction,
+  PaymentRecoveryAction,
+  DeferredPaymentRecoveryResult,
+} from './payment';
 
 // Re-export test taker profile functions
 export { 

@@ -409,12 +409,15 @@ describe('Checkout Page', () => {
 
       renderPage();
 
-      // Component should show error state with specific error message
+      // Component should show error state with sanitized message and dashboard navigation
       await waitFor(() => {
         expect(screen.getByText(/failed to load checkout/i)).toBeInTheDocument();
-        expect(screen.getByText(/failed to load stripe/i)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: /back to test selection/i })).toBeInTheDocument();
+        expect(
+          screen.getByText(/could not load the secure payment form/i)
+        ).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /go to dashboard/i })).toBeInTheDocument();
       });
+      expect(screen.queryByText(/failed to load stripe/i)).not.toBeInTheDocument();
     });
 
     it('does not expose clientSecret in logs', async () => {
