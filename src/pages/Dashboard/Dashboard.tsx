@@ -1,18 +1,12 @@
-import { Link, useNavigate } from 'react-router-dom';
+﻿import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '@hooks/useAuth';
 import { useEffect, useState } from 'react';
 import { hasSeenGuide, markGuideSeen } from '@utils/onboarding';
+import { isCheckInComplete as isLocalCheckInComplete, startCheckIn } from '@utils/checkIn';
 import { EnrolmentService } from '@services';
 import type { TestTakerResponse, Enrolment } from '@services/enrolment';
-import AppIcon, { type AppIconName } from '@components/AppIcon';
+import AppIcon from '@components/AppIcon';
 import OnboardingModal from '../Onboarding/Onboarding';
-
-const NEXT_STEPS: { icon: AppIconName; label: string; sub: string; to: string }[] = [
-  { icon: 'download', label: 'Download official certificate', sub: 'PDF · ready now', to: '/results' },
-  { icon: 'edit', label: 'Request Score Review', sub: 'Submit a score review', to: '/results' },
-  { icon: 'target', label: 'Practice to improve', sub: 'Free sessions available', to: '/practice' },
-  { icon: 'institution', label: 'Search accepting institutions', sub: '2,000+ worldwide', to: '/book' },
-];
 
 export default function Dashboard() {
   const { user, isLoading } = useAuth();
@@ -133,22 +127,6 @@ export default function Dashboard() {
               <div className="h-10 bg-surface-light rounded-2xl w-24 flex-shrink-0"></div>
             </div>
           ))}
-        </div>
-
-        {/* What's Next Skeleton */}
-        <div className="bg-white rounded-2xl px-7 py-6 border border-border-default">
-          <div className="h-5 bg-surface-light rounded-lg mb-4 w-32"></div>
-          <div className="flex flex-col gap-3">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="flex items-center gap-3 p-3.5">
-                <div className="w-8.5 h-8.5 rounded-lg bg-surface-light flex-shrink-0"></div>
-                <div className="flex-1">
-                  <div className="h-4 bg-surface-light rounded-lg mb-1 w-40"></div>
-                  <div className="h-3 bg-surface-light rounded-lg w-56"></div>
-                </div>
-              </div>
-            ))}
-          </div>
         </div>
       </div>
     );
@@ -278,166 +256,210 @@ export default function Dashboard() {
               </p>
             </div>
 
-            {/* Purchased Tests Section - Render real enrolments */}
-            <div className="flex flex-col gap-3 mb-5">
+            {/* Purchased Tests Section - Stepper-based design */}
+            <div className="flex flex-col gap-4 mb-6">
               {enrolments.map((enrolment) => {
-                // Calculate window status based on enrolment date
+                // Calculate window status and step progress
                 const enrolmentDate = new Date(enrolment.enrolmentDateTime);
-                const windowOpenDate = new Date(enrolmentDate);
-                windowOpenDate.setDate(enrolmentDate.getDate() + 1); // Window opens day after purchase
                 const windowCloseDate = new Date(enrolmentDate);
-                windowCloseDate.setDate(enrolmentDate.getDate() + 21); // Window closes 21 days after purchase
+                windowCloseDate.setDate(enrolmentDate.getDate() + 21);
                 const today = new Date();
                 const daysLeft = Math.ceil((windowCloseDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-                const isWindowOpen = today >= windowOpenDate && today <= windowCloseDate;
+                
                 const isPaymentPending = enrolment.payment?.status === 'PENDING';
-                const isCheckInComplete = enrolment.status === 'CONFIRMED';
-                const testStarted = enrolment.status === 'COMPLETED';
-                const hasResult = (enrolment as any).result;
+                const isCheckInComplete =
+                  enrolment.status === 'CONFIRMED' ||
+                  // Check-in has no backend API yet: CheckInIdentity stores a per-enrolment local flag.
+                  (!isPaymentPending && isLocalCheckInComplete(enrolment.id));
+                const testCompleted = enrolment.status === 'COMPLETED';
+                
+                // Step completion tracking (step 2 has no backend signal, so it follows test completion)
+                const step1Done = isCheckInComplete || testCompleted;
+                const step2Done = testCompleted;
+                const step3Done = testCompleted;
+                const stepsCompleted = [step1Done, step2Done, step3Done].filter(Boolean).length;
+                // First incomplete step is the active one (0 = all done)
+                const activeStep = !step1Done ? 1 : !step2Done ? 2 : !step3Done ? 3 : 0;
+
+                const formatDate = (date: Date) =>
+                  date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+
+                const steps = [
+                  {
+                    number: 1,
+                    title: 'Verify your ID',
+                    description:
+                      'About 5 minutes. Answer a few questions, then upload a photo of you and your passport or national ID.',
+                    done: step1Done,
+                    doneLabel: 'ID verified',
+                    lockedHint: '',
+                    action: { to: '/check-in/about', label: 'Verify your ID' },
+                  },
+                  {
+                    number: 2,
+                    title: 'Get your computer ready',
+                    description:
+                      'About 10 minutes. Review the equipment requirements and run a system check before test day.',
+                    done: step2Done,
+                    doneLabel: 'Computer ready',
+                    lockedHint: 'After step 1',
+                    action: { to: '/test-prepare', label: 'Get computer ready' },
+                  },
+                  {
+                    number: 3,
+                    title: 'Take your test',
+                    description:
+                      'Up to 80 minutes, plus about 10 minutes of security checks. Find a quiet room.',
+                    done: step3Done,
+                    doneLabel: '', // Step 3 shows "View results" instead
+                    lockedHint: 'Unlocks after steps 1 and 2',
+                    action: { to: '/check-in/start', label: 'Start test' },
+                  },
+                ];
 
                 return (
                   <div
                     key={enrolment.id}
-                    className={`bg-white rounded-2xl border-2 p-5 md:p-7 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 md:gap-6 ${
-                      isPaymentPending
-                        ? 'border-border-alt opacity-75'
-                        : isWindowOpen
-                          ? 'border-brand-primary/19'
-                          : 'border-border-alt opacity-75'
-                    }`}
+                    className="bg-white rounded-lg border border-brand-primary/40 p-7"
                   >
-                    <div className="flex items-start gap-4 flex-1 w-full">
-                      <div className={`w-11 h-11 rounded-xl border flex items-center justify-center flex-shrink-0 text-ink ${
-                        isPaymentPending || !isWindowOpen
-                          ? 'bg-surface-light border-border-alt'
-                          : 'bg-surface-brand border-brand-primary/19'
-                      }`}>
-                        <AppIcon name="ticket" />
+                    {/* Header */}
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-5 border-b border-border-subtle">
+                      <div>
+                        <h2 className="text-lg font-bold text-text-primary leading-7">
+                          {enrolment.product?.name || 'IDP English Test'}
+                        </h2>
+                        <p className="text-sm text-text-secondary leading-5 pt-1">
+                          Purchased {formatDate(enrolmentDate)} · {stepsCompleted} of 3 steps done
+                        </p>
                       </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 mb-0.5">
-                          <span className="text-[15px] font-black text-ink">
-                            {enrolment.product?.name || 'IDP English Test'}
-                          </span>
-                          <span className={`text-[10px] font-bold px-2 rounded-full w-fit border ${
-                            isPaymentPending
-                              ? 'bg-surface-warning-light text-warning border-accent-yellow'
-                              : hasResult
-                                ? 'bg-surface-success-light text-success border-success'
-                                : testStarted
-                                  ? 'bg-surface-info-light text-info-dark border-info-medium'
-                                  : 'bg-surface-warning-light text-warning border-accent-yellow'
-                          }`}>
-                            {isPaymentPending
-                              ? 'PAYMENT PENDING'
-                              : hasResult
-                                ? 'RESULTS READY'
-                                : testStarted
-                                  ? 'TEST COMPLETED'
-                                  : 'TEST NOT STARTED'}
+                      {!isPaymentPending && (
+                        <div className="inline-flex items-center gap-2 bg-surface-warning-light px-3 py-2 rounded-full w-fit shrink-0 text-text-primary">
+                          <AppIcon name="clock" size={16} />
+                          <span className="text-xs font-semibold leading-4 whitespace-nowrap">
+                            Take it by {formatDate(new Date(enrolment.testWindow?.closesOn || windowCloseDate))} · {daysLeft} days left
                           </span>
                         </div>
-                        <p className="text-[12px] text-slate mb-1.5">
-                          Purchased {new Date(enrolment.enrolmentDateTime).toLocaleDateString()} · ONE TIME TEST · UP TO 80 MINS
-                        </p>
-                        
-                        {isPaymentPending && (
-                          <span className="inline-flex items-center gap-1.25 text-[11px] font-semibold text-warning bg-surface-warning-light border border-accent-yellow px-2.5 py-0.75 rounded-full">
-                            <AppIcon name="clock" size={14} /> Complete payment to activate your test
-                          </span>
-                        )}
-                        
-                        {!isPaymentPending && isWindowOpen && (
-                          <>
-                            <span className="inline-flex items-center gap-1.25 text-[11px] font-semibold text-brand-primary bg-surface-brand border border-brand-primary/25 px-2.5 py-0.75 rounded-full mb-2">
-                              <AppIcon name="award" size={14} /> {daysLeft} days left (by {new Date(enrolment.testWindow?.closesOn || '').toLocaleDateString()})
-                            </span>
-                            <div className={`flex flex-col sm:flex-row sm:items-center gap-1.5 w-fit mt-2 px-2.25 py-1.5 rounded-lg border ${
-                              isCheckInComplete
-                                ? 'bg-surface-success-light text-success border-success'
-                                : 'bg-surface-info-very-light text-info-accent border-info-medium'
-                            }`}>
-                              <AppIcon name={isCheckInComplete ? 'identification' : 'user'} size={15} />
-                              <span className="text-[11px] font-bold">
-                                {isCheckInComplete
-                                  ? 'Check-in completed — you can now start your test.'
-                                  : 'Check-in is required before you can start this test.'}
-                              </span>
-                            </div>
-                          </>
-                        )}
-                        
-
-
-                        {hasResult && (
-                          <div className="mt-2 text-[12px] font-bold text-success">
-                            Overall Score: {(enrolment as any).result.overall}/120 ({(enrolment as any).result.cefr})
-                          </div>
-                        )}
-                      </div>
+                      )}
                     </div>
-                    
-                    {isPaymentPending ? (
-                      <Link
-                        to="/book"
-                        className="inline-flex items-center justify-center w-full sm:w-auto px-6 py-2.5 rounded-2xl bg-brand-primary text-white text-[13px] font-bold no-underline whitespace-nowrap transition-colors hover:bg-brand-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary disabled:opacity-60 disabled:cursor-not-allowed"
-                      >
-                        Make payment →
-                      </Link>
-                    ) : testStarted ? (
-                      <Link
-                        to="/results"
-                        className="inline-flex items-center justify-center w-full sm:w-auto px-6 py-2.5 rounded-2xl bg-brand-primary text-white text-[13px] font-bold no-underline whitespace-nowrap transition-colors hover:bg-brand-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary disabled:opacity-60 disabled:cursor-not-allowed"
-                      >
-                        View results →
-                      </Link>
-                    ) : isCheckInComplete ? (
-                      <Link
-                        to="/check-in/start"
-                        className="inline-flex items-center justify-center w-full sm:w-auto px-6 py-2.5 rounded-2xl bg-brand-primary text-white text-[13px] font-bold no-underline whitespace-nowrap transition-colors hover:bg-brand-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary disabled:opacity-60 disabled:cursor-not-allowed"
-                      >
-                        Start test →
-                      </Link>
-                    ) : (
-                      <Link
-                        to="/check-in/about"
-                        className="inline-flex items-center justify-center w-full sm:w-auto px-6 py-2.5 rounded-2xl bg-brand-primary text-white text-[13px] font-bold no-underline whitespace-nowrap transition-colors hover:bg-brand-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-primary disabled:opacity-60 disabled:cursor-not-allowed"
-                      >
-                        Check-in →
-                      </Link>
+
+                    {/* Payment pending */}
+                    {isPaymentPending && (
+                      <div className="flex items-start gap-4 p-4 mt-6 bg-surface-warning-light border border-accent-yellow rounded-md">
+                        <div className="flex-1">
+                          <p className="text-sm font-semibold text-text-primary mb-2">
+                            Complete payment to activate your test
+                          </p>
+                          <Link
+                            to="/book"
+                            className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold no-underline transition-colors hover:bg-brand-primary-hover"
+                          >
+                            Complete payment â†’
+                          </Link>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Steps */}
+                    {!isPaymentPending && (
+                      <>
+                        <ol className="list-none m-0 p-0 pt-6">
+                          {steps.map((step, index) => {
+                            const isActive = activeStep === step.number;
+                            const isLast = index === steps.length - 1;
+                            const badgeClass = step.done
+                              ? 'bg-surface-success-light border-success text-success'
+                              : isActive
+                                ? 'bg-brand-primary border-brand-primary text-white'
+                                : 'bg-white border-border-default text-text-secondary';
+
+                            return (
+                              <li
+                                key={step.number}
+                                className={`relative flex items-start gap-4 ${isLast ? '' : 'pb-7'}`}
+                              >
+                                <span
+                                  className={`flex items-center justify-center size-9 shrink-0 rounded-full border text-sm font-semibold leading-5 ${badgeClass}`}
+                                >
+                                  {step.done ? (
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-label="Completed">
+                                      <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
+                                    </svg>
+                                  ) : (
+                                    step.number
+                                  )}
+                                </span>
+
+                                {/* Connector line to next step */}
+                                {!isLast && (
+                                  <span
+                                    className="absolute left-4.5 top-10 bottom-1 w-px bg-border-subtle"
+                                    aria-hidden="true"
+                                  />
+                                )}
+
+                                <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-5">
+                                  <div className="flex-1 min-w-0">
+                                    <h3 className="text-base font-bold text-text-primary leading-6">
+                                      {step.title}
+                                    </h3>
+                                    <p className="text-sm text-text-secondary leading-relaxed pt-1">
+                                      {step.description}
+                                    </p>
+                                  </div>
+
+                                  {isActive && (
+                                    <Link
+                                      to={step.action.to}
+                                      onClick={
+                                        step.number === 1 ? () => startCheckIn(enrolment.id) : undefined
+                                      }
+                                      className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 transition-colors hover:bg-brand-primary-hover"
+                                    >
+                                      {step.action.label}
+                                    </Link>
+                                  )}
+                                  {step.done && step.doneLabel && (
+                                    <span className="inline-flex items-center gap-1 text-sm font-semibold text-success leading-5 whitespace-nowrap shrink-0">
+                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                        <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
+                                      </svg>
+                                      {step.doneLabel}
+                                    </span>
+                                  )}
+                                  {!isActive && !step.done && step.lockedHint && (
+                                    <span className="text-sm text-text-secondary leading-5 whitespace-nowrap shrink-0">
+                                      {step.lockedHint}
+                                    </span>
+                                  )}
+                                  {step.number === 3 && step.done && (
+                                    <Link
+                                      to="/results"
+                                      className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 transition-colors hover:bg-brand-primary-hover"
+                                    >
+                                      View results →
+                                    </Link>
+                                  )}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ol>
+
+                        {/* Footer links */}
+                        <div className="flex items-center gap-2 pt-6 text-sm">
+                          <a href="#" className="inline-flex items-center min-h-11 font-semibold text-brand-primary-active underline">
+                            What to expect on test day
+                          </a>
+                          <span className="text-text-primary">·</span>
+                          <a href="#" className="inline-flex items-center min-h-11 font-semibold text-brand-primary-active underline">
+                            Get help
+                          </a>
+                        </div>
+                      </>
                     )}
                   </div>
                 );
               })}
-            </div>
-
-            {/* What's Next Section */}
-            <div className="bg-white rounded-2xl px-7 py-6 border border-border-default">
-              <h2 className="text-[16px] font-black text-ink mb-4 leading-tight">
-                What&apos;s next?
-              </h2>
-              <div className="flex flex-col gap-3">
-                {NEXT_STEPS.map((item) => (
-                  <Link
-                    key={item.label}
-                    to={item.to}
-                    className="flex items-center gap-3 px-3.5 py-3 rounded-2xl bg-surface-light no-underline border border-transparent transition-all duration-150 hover:border-brand-primary/25 hover:bg-surface-brand"
-                  >
-                    <span className="inline-flex items-center justify-center w-8.5 h-8.5 flex-shrink-0 rounded-lg bg-white text-brand-primary shadow-[0_1px_4px_rgba(35,45,63,0.08)]">
-                      <AppIcon name={item.icon} size={19} />
-                    </span>
-                    <div className="flex-1">
-                      <div className="text-[13px] font-bold text-ink">
-                        {item.label}
-                      </div>
-                      <div className="text-[11px] text-slate">{item.sub}</div>
-                    </div>
-                    <span className="text-[14px] text-slate flex-shrink-0">
-                      ›
-                    </span>
-                  </Link>
-                ))}
-              </div>
             </div>
           </div>
         )}

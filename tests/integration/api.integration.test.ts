@@ -30,7 +30,8 @@ import {
   shouldRunDataModifyingTests,
   assertCanModifyData,
 } from './setup';
-import { Gender } from '@services/enrolment/types';
+// The types barrel re-exports Gender with `export type`, so import the enum value from its source.
+import { Gender } from '@services/enrolment/types/testtaker.types';
 
 describe('Enrolment Service Integration Tests', () => {
   describe('Public Endpoints', () => {
@@ -83,11 +84,11 @@ describe('Enrolment Service Integration Tests', () => {
         // Verify response matches OpenAPI schema
         expect(profile).toBeDefined();
         expect(profile?.givenName).toBeDefined();
-        expect(profile?.givenName).toBeTypeOf('string');
+        expect(typeof profile?.givenName).toBe('string');
         expect(profile?.familyName).toBeDefined();
-        expect(profile?.familyName).toBeTypeOf('string');
+        expect(typeof profile?.familyName).toBe('string');
         expect(profile?.dateOfBirth).toBeDefined();
-        expect(profile?.dateOfBirth).toBeTypeOf('string');
+        expect(typeof profile?.dateOfBirth).toBe('string');
         expect(profile?.gender).toBeDefined();
 
         // Verify gender enum value matches OpenAPI contract
@@ -152,6 +153,9 @@ describe('Enrolment Service Integration Tests', () => {
           familyName: 'Test',
           dateOfBirth: '1990-01-15',
           gender: Gender.MALE,
+          // Required by CreateTestTakerRequest; same version SignUp sends.
+          termsAccepted: true,
+          termsVersion: '1.0',
         };
 
         const response = await createTestTaker(testPayload);

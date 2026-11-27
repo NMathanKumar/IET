@@ -1,61 +1,112 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@components/common/Button';
+import { Card } from '@components/common/Card';
 import { EnrolmentService } from '@services';
 import type { Enrolment } from '@services/enrolment';
+import { PENDING_ENROLMENT_KEY } from '../Checkout/Checkout';
+import { startCheckIn } from '@utils/checkIn';
+
+// Stripe redirects before its webhook marks the payment COMPLETED, so poll while PENDING.
+const POLL_INTERVAL_MS = 2500;
+const MAX_POLL_ATTEMPTS = 12;
+const TEST_WINDOW_DAYS = 21;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export default function PurchaseReturn() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorTitle, setErrorTitle] = useState<string>('Payment failed');
   const [success, setSuccess] = useState<boolean>(false);
   const [enrolment, setEnrolment] = useState<Enrolment | null>(null);
 
   useEffect(() => {
-    const verifyPayment = async () => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const fail = (message: string, title = 'Payment failed') => {
+      if (cancelled) return;
+      setErrorTitle(title);
+      setError(message);
+      setLoading(false);
+    };
+
+    const checkoutSessionId = searchParams.get('session_id');
+
+    // Retry until attempts run out; otherwise show the given final message.
+    const retryOr = (attempt: number, message: string, title?: string) => {
+      if (cancelled) return;
+      if (attempt + 1 >= MAX_POLL_ATTEMPTS) {
+        fail(message, title);
+        return;
+      }
+      timer = setTimeout(() => verifyPayment(attempt + 1), POLL_INTERVAL_MS);
+    };
+
+    const verifyPayment = async (attempt: number) => {
+      if (!checkoutSessionId) {
+        fail('Payment session ID not found. Please contact support.');
+        return;
+      }
+
+      let enrolments: Enrolment[];
       try {
-        const checkoutSessionId = searchParams.get('session_id');
+        enrolments = await EnrolmentService.getEnrolments();
+      } catch (err) {
+        // Right after the Stripe redirect the auth session may not be restored yet.
+        retryOr(attempt, err instanceof Error ? err.message : 'Failed to verify payment');
+        return;
+      }
+      if (cancelled) return;
 
-        if (!checkoutSessionId) {
-          setError('Payment session ID not found. Please contact support.');
-          setLoading(false);
-          return;
-        }
+      // Match by Stripe session id, falling back to the enrolment id saved by Checkout.
+      const pendingEnrolmentId = sessionStorage.getItem(PENDING_ENROLMENT_KEY);
+      const matchedEnrolment =
+        enrolments.find((e: Enrolment) => e.payment?.checkoutSessionId === checkoutSessionId) ??
+        enrolments.find((e: Enrolment) => pendingEnrolmentId !== null && e.id === pendingEnrolmentId);
 
-        const enrolments = await EnrolmentService.getEnrolments();
-        const matchedEnrolment = enrolments.find(
-          (e: Enrolment) => e.payment?.checkoutSessionId === checkoutSessionId
+      if (!matchedEnrolment) {
+        // eslint-disable-next-line no-console
+        console.warn('[PurchaseReturn] no enrolment match', {
+          checkoutSessionId,
+          pendingEnrolmentId,
+          enrolments: enrolments.map((e) => ({ id: e.id, payment: e.payment })),
+        });
+        // The backend may not have linked the checkout session to the enrolment yet.
+        retryOr(attempt, 'Could not find your payment. Please contact support.');
+        return;
+      }
+
+      const status = matchedEnrolment.payment?.status;
+
+      if (status === 'COMPLETED') {
+        sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
+        setEnrolment(matchedEnrolment);
+        setSuccess(true);
+        setLoading(false);
+      } else if (status === 'PENDING') {
+        retryOr(
+          attempt,
+          'Your payment is still being confirmed. Check your dashboard in a few minutes.',
+          'Still processing'
         );
-
-        if (!matchedEnrolment) {
-          setError('Could not find your payment. Please contact support.');
-          setLoading(false);
-          return;
-        }
-
-        if (matchedEnrolment.payment?.status === 'COMPLETED') {
-          setEnrolment(matchedEnrolment);
-          setSuccess(true);
-        } else if (matchedEnrolment.payment?.status === 'PENDING') {
-          setError('Payment is still being processed. Please refresh the page.');
-        } else if (matchedEnrolment.payment?.status === 'FAILED') {
-          setError('Payment failed. Please try again.');
-        } else if (matchedEnrolment.payment?.status === 'EXPIRED') {
-          setError('Payment session expired. Please start a new purchase.');
-        } else {
-          setError('Payment verification failed. Please contact support.');
-        }
-
-        setLoading(false);
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'Failed to verify payment';
-        setError(errorMessage);
-        setLoading(false);
+      } else if (status === 'FAILED') {
+        fail('Payment failed. Please try again.');
+      } else if (status === 'EXPIRED') {
+        fail('Payment session expired. Please start a new purchase.');
+      } else {
+        fail('Payment verification failed. Please contact support.');
       }
     };
 
-    verifyPayment();
+    verifyPayment(0);
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, [searchParams]);
 
   // Loading state
@@ -82,7 +133,7 @@ export default function PurchaseReturn() {
               </svg>
             </div>
             
-            <h1 className="text-[20px] font-black text-brand-red mb-2">Payment failed</h1>
+            <h1 className="text-[20px] font-black text-brand-red mb-2">{errorTitle}</h1>
             <p className="text-[13px] text-slate mb-6">{error}</p>
 
             <div className="w-full flex flex-col gap-2.5">
@@ -109,89 +160,105 @@ export default function PurchaseReturn() {
 
   // Success state
   if (success && enrolment) {
-    const purchaseDate = new Date(enrolment.enrolmentDateTime).toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'long',
+    // The test window closes 21 days after confirmation; fall back to that if the API omits it.
+    const closesOn = enrolment.testWindow?.closesOn
+      ? new Date(enrolment.testWindow.closesOn)
+      : new Date(new Date(enrolment.enrolmentDateTime).getTime() + TEST_WINDOW_DAYS * DAY_MS);
+    const closesOnLabel = closesOn.toLocaleDateString('en-GB', {
       day: 'numeric',
+      month: 'short',
+      year: 'numeric',
     });
+    const fullName = `${enrolment.userProfile.givenName} ${enrolment.userProfile.familyName}`;
+
+    const nextSteps = [
+      {
+        title: 'Verify your ID',
+        duration: 'About 5 min',
+        description: `A photo of you and your passport or national ID. The name must match ${fullName}.`,
+      },
+      {
+        title: 'Get your computer ready',
+        duration: 'About 10 min',
+        description:
+          "Install the Talview Secure Browser and run a system check on the computer you'll test on. Do this before test day.",
+      },
+      {
+        title: 'Take your test',
+        duration: 'About 90 min',
+        description:
+          'Up to 80 minutes in a quiet, private room, plus about 10 minutes of security checks. Results within 48 hours.',
+      },
+    ];
 
     return (
-      <div className="flex items-center justify-center w-full px-4">
-        <div className="flex flex-col items-center w-full">
-          <div className="w-full max-w-[420px] bg-white rounded-xl border border-success/15 shadow-sm p-5 md:p-6">
-          <div className="flex flex-col items-center">
-            {/* Success Badge */}
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-success/10 border border-success/30 mb-3">
-              <div className="w-1 h-1 rounded-full bg-success"></div>
-              <span className="text-[9px] font-bold text-success uppercase tracking-wide">
-                Purchase Complete
-              </span>
-            </div>
-
-            {/* Success Icon */}
-            <div className="w-12 h-12 rounded-full bg-gradient-to-br from-success/15 to-success/5 border border-success/30 flex items-center justify-center mb-4">
-              <svg className="w-6 h-6 text-success" fill="currentColor" viewBox="0 0 20 20">
-                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+      <div className="flex justify-center w-full px-4">
+        <Card bordered={false} padding="lg" className="w-full max-w-2xl shadow-card!">
+          <div className="flex flex-col items-center text-center">
+            <div className="w-12 h-12 rounded-full bg-surface-success-light flex items-center justify-center mb-3">
+              <svg
+                className="w-6 h-6 text-success"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2.5}
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
               </svg>
             </div>
 
-            {/* Title */}
-            <h1 className="text-[20px] md:text-[22px] font-black text-ink text-center mb-1">
-              Payment successful
-            </h1>
+            <span className="text-xs font-bold text-success uppercase tracking-wider mb-1">
+              Payment confirmed
+            </span>
 
-            {/* Description */}
-            <p className="text-[11px] text-slate text-center mb-5">
-              Your test is purchased and ready to begin.
+            <h1 className="text-2xl font-black text-ink mb-1">You&apos;ve got your IDP English Test</h1>
+
+            <p className="text-sm text-slate mb-4">
+              Take it any time before <strong className="text-ink">{closesOnLabel}</strong>.
+              Here&apos;s what happens next.
             </p>
+          </div>
 
-            {/* Summary Section */}
-            <div className="w-full bg-surface-secondary rounded-lg p-3 md:p-4 mb-5 space-y-3">
-              {/* Test Name */}
-              <div className="flex items-center justify-between py-1.5">
-                <span className="text-[10px] text-slate font-medium">Test</span>
-                <span className="text-[11px] font-bold text-ink">
-                  {enrolment.product.name}
+          <ol className="divide-y divide-border-subtle mb-6">
+            {nextSteps.map((step, index) => (
+              <li key={step.title} className="flex gap-3 py-3 text-left">
+                <span className="w-6 h-6 rounded-full bg-surface-brand text-brand-primary text-xs font-bold flex items-center justify-center shrink-0">
+                  {index + 1}
                 </span>
-              </div>
+                <div className="flex-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-sm font-bold text-ink">{step.title}</span>
+                    <span className="text-xs text-slate shrink-0">{step.duration}</span>
+                  </div>
+                  <p className="text-xs text-slate mt-1">{step.description}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
 
-              {/* Amount Paid */}
-              <div className="flex items-center justify-between py-1.5 border-t border-b border-border-subtle">
-                <span className="text-[10px] text-slate font-medium">Amount paid</span>
-                <span className="text-[11px] font-bold text-ink">
-                  {enrolment.payment?.currency} {enrolment.payment?.amount}
-                </span>
-              </div>
-
-              {/* Purchase Date */}
-              <div className="flex items-center justify-between py-1.5">
-                <span className="text-[10px] text-slate font-medium">Purchase date</span>
-                <span className="text-[11px] font-bold text-ink">
-                  {purchaseDate}
-                </span>
-              </div>
-
-              {/* Confirmation */}
-              <div className="flex items-center justify-between py-1.5">
-                <span className="text-[10px] text-slate font-medium">Confirmation</span>
-                <span className="text-[10px] text-success font-bold">
-                  Email sent
-                </span>
-              </div>
-            </div>
-
-            {/* Primary CTA */}
+          <div className="flex justify-center gap-3">
             <Button
               variant="primary"
               size="medium"
-              fullWidth
+              onClick={() => {
+                startCheckIn(enrolment.id);
+                navigate('/check-in/about');
+              }}
+            >
+              Verify your ID now
+            </Button>
+            <Button
+              variant="secondary"
+              size="medium"
+              className="font-medium! border! border-solid! border-brand-primary! bg-surface! text-brand-primary! hover:bg-surface-brand!"
               onClick={() => navigate('/dashboard', { replace: true })}
             >
-              Go to Dashboard
+              Go to dashboard
             </Button>
           </div>
-        </div>
-        </div>
+
+        </Card>
       </div>
     );
   }

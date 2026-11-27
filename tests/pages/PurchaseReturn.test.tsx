@@ -1,6 +1,7 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useNavigate, useSearchParams } from 'react-router-dom';
 import PurchaseReturn from '@pages/PurchaseReturn/PurchaseReturn';
+import { EnrolmentService } from '@services';
 
 // Mock react-router-dom hooks
 jest.mock('react-router-dom', () => {
@@ -27,23 +28,40 @@ jest.mock('@components/common/Button', () => ({
 function renderPage(sessionId?: string | null) {
   const navigate = jest.fn();
   const setSearchParams = jest.fn();
-  
+
   jest.mocked(useNavigate).mockReturnValue(navigate);
   jest.mocked(useSearchParams).mockReturnValue([
     new URLSearchParams(sessionId ? `?session_id=${sessionId}` : ''),
     setSearchParams,
   ]);
 
-  return { render: () => render(
-    <MemoryRouter initialEntries={['/purchase/return']}>
-      <PurchaseReturn />
-    </MemoryRouter>
-  ), navigate };
+  return {
+    render: () =>
+      render(
+        <MemoryRouter initialEntries={['/purchase/return']}>
+          <PurchaseReturn />
+        </MemoryRouter>
+      ),
+    navigate,
+  };
+}
+
+// The page polls up to MAX_POLL_ATTEMPTS times, POLL_INTERVAL_MS apart, before it gives up.
+async function runAllPollAttempts() {
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(12 * 2500);
+  });
 }
 
 describe('PurchaseReturn Page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // Default for tests that do not set their own enrolments.
+    jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
   });
 
   describe('Loading State', () => {
@@ -62,12 +80,12 @@ describe('PurchaseReturn Page', () => {
   });
 
   describe('Success State', () => {
-    beforeEach(async () => {
-      const { EnrolmentService } = await import('@services');
+    beforeEach(() => {
       jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
         {
           id: 'enrol-123',
           enrolmentDateTime: '2024-11-23T10:00:00Z',
+          userProfile: { givenName: 'Jane', familyName: 'Doe' },
           product: {
             id: 'prod-hst',
             name: 'HST',
@@ -90,52 +108,56 @@ describe('PurchaseReturn Page', () => {
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText(/payment successful/i)).toBeInTheDocument();
+        expect(screen.getByText(/payment confirmed/i)).toBeInTheDocument();
       });
     });
 
-    it('displays purchase complete badge', async () => {
+    it('displays the heading', async () => {
       const { render: renderComponent } = renderPage('cs_test_123');
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText(/purchase complete/i)).toBeInTheDocument();
+        expect(
+          screen.getByRole('heading', { name: /you've got your idp english test/i })
+        ).toBeInTheDocument();
       });
     });
 
-    it('displays test name', async () => {
+    it('displays the three next steps', async () => {
       const { render: renderComponent } = renderPage('cs_test_123');
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText('HST')).toBeInTheDocument();
+        expect(screen.getByText('Verify your ID')).toBeInTheDocument();
       });
+      expect(screen.getByText('Get your computer ready')).toBeInTheDocument();
+      expect(screen.getByText('Take your test')).toBeInTheDocument();
     });
 
-    it('displays amount paid', async () => {
+    it('shows the profile name the ID must match', async () => {
       const { render: renderComponent } = renderPage('cs_test_123');
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText(/AUD 89/)).toBeInTheDocument();
+        expect(screen.getByText(/must match Jane Doe/)).toBeInTheDocument();
       });
     });
 
-    it('displays purchase date', async () => {
+    it('falls back to 21 days after enrolment when the test window is missing', async () => {
       const { render: renderComponent } = renderPage('cs_test_123');
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText(/November 23, 2024/)).toBeInTheDocument();
+        expect(screen.getByText('14 Dec 2024')).toBeInTheDocument();
       });
     });
 
-    it('displays confirmation status', async () => {
+    it('shows "Verify your ID now" button', async () => {
       const { render: renderComponent } = renderPage('cs_test_123');
       renderComponent();
 
       await waitFor(() => {
-        expect(screen.getByText(/email sent/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /verify your id now/i })).toBeInTheDocument();
       });
     });
 
@@ -171,34 +193,30 @@ describe('PurchaseReturn Page', () => {
     });
 
     it('shows error when enrolment with matching checkout session is not found', async () => {
-      const { EnrolmentService } = await import('@services');
       jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([]);
+      jest.useFakeTimers();
 
       const { render: renderComponent } = renderPage('cs_test_123');
       renderComponent();
+      await runAllPollAttempts();
 
-      await waitFor(() => {
-        expect(screen.getByText(/could not find your payment/i)).toBeInTheDocument();
-      });
+      expect(screen.getByText(/could not find your payment/i)).toBeInTheDocument();
     });
 
     it('shows error when getEnrolments fails', async () => {
-      const { EnrolmentService } = await import('@services');
-      jest.mocked(EnrolmentService.getEnrolments).mockRejectedValue(
-        new Error('API request failed')
-      );
+      jest
+        .mocked(EnrolmentService.getEnrolments)
+        .mockRejectedValue(new Error('API request failed'));
+      jest.useFakeTimers();
 
       const { render: renderComponent } = renderPage('cs_test_123');
       renderComponent();
+      await runAllPollAttempts();
 
-      await waitFor(() => {
-        const errorElement = screen.queryByText(/api request failed/i);
-        expect(errorElement).toBeInTheDocument();
-      });
+      expect(screen.getByText(/api request failed/i)).toBeInTheDocument();
     });
 
     it('shows specific error when payment status is PENDING', async () => {
-      const { EnrolmentService } = await import('@services');
       jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
         {
           id: 'enrol-123',
@@ -208,17 +226,16 @@ describe('PurchaseReturn Page', () => {
           },
         },
       ] as any);
+      jest.useFakeTimers();
 
       const { render: renderComponent } = renderPage('cs_test_123');
       renderComponent();
+      await runAllPollAttempts();
 
-      await waitFor(() => {
-        expect(screen.getByText(/payment is still being processed/i)).toBeInTheDocument();
-      });
+      expect(screen.getByText(/still being confirmed/i)).toBeInTheDocument();
     });
 
     it('shows specific error when payment status is FAILED', async () => {
-      const { EnrolmentService } = await import('@services');
       jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
         {
           id: 'enrol-123',
@@ -239,7 +256,6 @@ describe('PurchaseReturn Page', () => {
     });
 
     it('shows specific error when payment status is EXPIRED', async () => {
-      const { EnrolmentService } = await import('@services');
       jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
         {
           id: 'enrol-123',
@@ -301,12 +317,16 @@ describe('PurchaseReturn Page', () => {
 
   describe('Payment Verification', () => {
     it('calls getEnrolments to find matching checkout session', async () => {
-      const { EnrolmentService } = await import('@services');
       jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
         {
           id: 'enrol-123',
           enrolmentDateTime: '2024-11-23T10:00:00Z',
-          product: { id: 'prod-123', name: 'HST', fee: { basePrice: 89, currency: 'AUD', country: 'AUS' } },
+          userProfile: { givenName: 'Jane', familyName: 'Doe' },
+          product: {
+            id: 'prod-123',
+            name: 'HST',
+            fee: { basePrice: 89, currency: 'AUD', country: 'AUS' },
+          },
           payment: {
             checkoutSessionId: 'cs_test_123',
             status: 'COMPLETED',
@@ -325,8 +345,6 @@ describe('PurchaseReturn Page', () => {
     });
 
     it('does not call getEnrolments if session_id is missing', async () => {
-      const { EnrolmentService } = await import('@services');
-
       const { render: renderComponent } = renderPage(null);
       renderComponent();
 
@@ -338,12 +356,16 @@ describe('PurchaseReturn Page', () => {
 
   describe('Responsive Design', () => {
     it('applies max-width container', async () => {
-      const { EnrolmentService } = await import('@services');
       jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
         {
           id: 'enrol-123',
           enrolmentDateTime: '2024-11-23T10:00:00Z',
-          product: { id: 'prod-123', name: 'HST', fee: { basePrice: 89, currency: 'AUD', country: 'AUS' } },
+          userProfile: { givenName: 'Jane', familyName: 'Doe' },
+          product: {
+            id: 'prod-123',
+            name: 'HST',
+            fee: { basePrice: 89, currency: 'AUD', country: 'AUS' },
+          },
           payment: {
             checkoutSessionId: 'cs_test_123',
             status: 'COMPLETED',
@@ -357,10 +379,9 @@ describe('PurchaseReturn Page', () => {
       const { container } = renderComponent();
 
       await waitFor(() => {
-        const maxWidthContainer = container.querySelector('.max-w-\\[420px\\]');
+        const maxWidthContainer = container.querySelector('.max-w-2xl');
         expect(maxWidthContainer).toBeInTheDocument();
       });
     });
   });
 });
-

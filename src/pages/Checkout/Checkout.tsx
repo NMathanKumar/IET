@@ -14,6 +14,8 @@ const CHECKOUT_FEATURES = [
   'Certified in days',
 ];
 
+export const PENDING_ENROLMENT_KEY = 'pendingEnrolmentId';
+
 export default function Checkout() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -54,6 +56,8 @@ export default function Checkout() {
       });
 
       if (enrolment) {
+        // Lets PurchaseReturn find this enrolment after the Stripe redirect.
+        sessionStorage.setItem(PENDING_ENROLMENT_KEY, enrolment.id);
         await createPaymentSession(enrolment.id);
       } else {
         setError('Failed to create enrolment');

@@ -1,53 +1,81 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import AppIcon from '@components/AppIcon';
-import { completeCheckIn } from '@utils/checkIn';
+import { Button } from '@components/common/Button';
+import { Modal } from '@components/common/Modal';
+import { completeCheckIn, getCheckInEnrolment } from '@utils/checkIn';
+
+type CaptureTarget = 'document' | 'portrait';
+
+const CAMERA_UNAVAILABLE =
+  'We could not open your camera. Allow camera access in your browser, or upload a file instead.';
 
 function UploadField({
   id,
   icon,
   title,
-  description,
+  cameraLabel,
+  retakeLabel,
   file,
-  capture,
-  onChange,
+  onTakePhoto,
+  onFileChange,
 }: {
   id: string;
-  icon: 'camera' | 'document';
+  icon: 'identification' | 'user';
   title: string;
-  description: string;
+  cameraLabel: string;
+  retakeLabel: string;
   file: File | null;
-  capture: 'user' | 'environment';
-  onChange: (file: File | null) => void;
+  onTakePhoto: () => void;
+  onFileChange: (file: File | null) => void;
 }) {
-  const isCamera = icon === 'camera';
   return (
-    <div className={`relative flex min-h-[250px] px-5.5 py-6.5 flex-col items-center justify-center rounded-[16px] border-[1.5px] border-dashed border-border-alt bg-white text-center shadow-[0_2px_8px_rgba(0,0,0,0.08)] ${file ? 'border-surface-success-light bg-surface-success-light' : ''}`}>
-      <div className={`inline-flex items-center justify-center mb-3.5 rounded-full bg-surface-brand text-brand-primary ${isCamera ? 'w-[86px] h-[86px] border-2 border-dashed border-brand-primary/30 bg-white shadow-[inset_0_0_0_7px_#fff8f1]' : 'w-[86px] h-[86px]'}`}>
-        <AppIcon name={isCamera ? 'user' : 'document'} size={isCamera ? 34 : 24} />
+    <div
+      className={`flex flex-col min-h-80 p-4 rounded-lg border shadow-card ${
+        file ? 'border-success/40 bg-surface-success-light/40' : 'border-border-default bg-surface'
+      }`}
+    >
+      <h2 className="mb-3 text-base font-bold text-ink">{title}</h2>
+
+      <Button
+        variant="outline"
+        fullWidth
+        onClick={onTakePhoto}
+        className="gap-2 min-h-11 rounded-full! border! border-brand-primary/40! bg-surface-brand! text-ink! hover:bg-cream! font-bold"
+      >
+        <AppIcon name="camera" size={16} />
+        {file ? retakeLabel : cameraLabel}
+      </Button>
+
+      <div className="flex flex-1 flex-col items-center justify-center min-h-52 mt-3 px-4 py-6 rounded-md border border-dashed border-brand-primary/50 bg-surface-subtle text-center">
+        <span className="mb-2.5 text-brand-primary">
+          <AppIcon name={icon} size={28} />
+        </span>
+        {file ? (
+          <p className="max-w-full mb-2.5 text-sm font-semibold text-ink truncate">✓ {file.name}</p>
+        ) : (
+          <p className="mb-2.5 text-xs text-slate">No photo yet</p>
+        )}
+        <div className="flex items-center gap-2 w-36 mb-2.5" aria-hidden="true">
+          <span className="flex-1 h-px bg-border-alt" />
+          <span className="text-xs text-slate">OR</span>
+          <span className="flex-1 h-px bg-border-alt" />
+        </div>
+        <input
+          id={id}
+          name={id}
+          type="file"
+          accept="image/jpeg,image/png"
+          onChange={(event) => onFileChange(event.target.files?.[0] ?? null)}
+          className="sr-only peer"
+        />
+        <label
+          htmlFor={id}
+          className="px-4 py-2 rounded-sm border border-brand-primary/40 bg-surface text-sm font-bold text-ink cursor-pointer transition-colors hover:bg-surface-brand peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-border-default"
+        >
+          {file ? 'Replace file' : 'Upload file'}
+        </label>
       </div>
-      <h2 className="mb-1.5 text-[15px] font-black text-ink">{title}</h2>
-      <p className="flex items-start justify-center min-h-[56px] max-w-[260px] mb-4.5 text-[12px] text-slate leading-[1.55]">{description}</p>
-      <input
-        id={id}
-        name={id}
-        type="file"
-        accept="image/jpeg,image/png"
-        capture={capture}
-        onChange={(event) => onChange(event.target.files?.[0] ?? null)}
-        required
-        className="absolute w-1 h-1 p-0 border-0 overflow-hidden clip-[rect(0_0_0_0)] whitespace-nowrap"
-      />
-      <label htmlFor={id} className="px-3.75 py-2.25 border-[1.5px] border-brand-primary/34 rounded-lg bg-white text-brand-primary cursor-pointer text-[12px] font-black hover:opacity-90 transition-opacity">
-        {file
-          ? isCamera
-            ? 'Retake photo'
-            : 'Replace photo'
-          : isCamera
-            ? 'Take a photo'
-            : 'Take or upload photo'}
-      </label>
-      {file && <span className="max-w-full mt-3 overflow-hidden text-success text-[11px] font-bold text-ellipsis whitespace-nowrap">✓ {file.name}</span>}
     </div>
   );
 }
@@ -56,13 +84,81 @@ export default function CheckInIdentity() {
   const navigate = useNavigate();
   const [selfie, setSelfie] = useState<File | null>(null);
   const [identityDocument, setIdentityDocument] = useState<File | null>(null);
+  const [captureTarget, setCaptureTarget] = useState<CaptureTarget | null>(null);
+  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [cameraReady, setCameraReady] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  // Open the camera while the capture dialog is open; always release it on close.
+  useEffect(() => {
+    if (!captureTarget) return;
+    let active = true;
+    let opened: MediaStream | null = null;
+    setCameraError(null);
+    setCameraReady(false);
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError(CAMERA_UNAVAILABLE);
+      return;
+    }
+
+    navigator.mediaDevices
+      .getUserMedia({
+        video: { facingMode: captureTarget === 'portrait' ? 'user' : 'environment' },
+        audio: false,
+      })
+      .then((mediaStream) => {
+        if (!active) {
+          mediaStream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        opened = mediaStream;
+        setStream(mediaStream);
+      })
+      .catch(() => {
+        if (active) setCameraError(CAMERA_UNAVAILABLE);
+      });
+
+    return () => {
+      active = false;
+      opened?.getTracks().forEach((track) => track.stop());
+      setStream(null);
+    };
+  }, [captureTarget]);
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.srcObject = stream;
+  }, [stream]);
+
+  const capturePhoto = () => {
+    const video = videoRef.current;
+    if (!video || !captureTarget || !video.videoWidth) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const target = captureTarget;
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const photo = new File([blob], `${target}-photo.jpg`, { type: 'image/jpeg' });
+        if (target === 'portrait') setSelfie(photo);
+        else setIdentityDocument(photo);
+        setCaptureTarget(null);
+      },
+      'image/jpeg',
+      0.92
+    );
+  };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selfie || !identityDocument) return;
     // Photos stay in the browser — they are not uploaded until an identity API exists.
-    completeCheckIn();
-    navigate('/dashboard', { replace: true, state: { checkInComplete: true } });
+    const enrolmentId = getCheckInEnrolment();
+    if (enrolmentId) completeCheckIn(enrolmentId);
+    navigate('/dashboard', { replace: true });
   };
 
   return (
@@ -114,24 +210,61 @@ export default function CheckInIdentity() {
         <form onSubmit={handleSubmit}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
             <UploadField
-              id="selfie"
-              icon="camera"
-              title="Photo of yourself"
-              description="Use your device camera to take a clear photo of yourself."
-              file={selfie}
-              capture="user"
-              onChange={setSelfie}
+              id="identityDocument"
+              icon="identification"
+              title="Document image"
+              cameraLabel="Take photo"
+              retakeLabel="Retake photo"
+              file={identityDocument}
+              onTakePhoto={() => setCaptureTarget('document')}
+              onFileChange={setIdentityDocument}
             />
             <UploadField
-              id="identityDocument"
-              icon="document"
-              title="Identity document"
-              description="Upload a clear photo of your original passport or national ID."
-              file={identityDocument}
-              capture="environment"
-              onChange={setIdentityDocument}
+              id="selfie"
+              icon="user"
+              title="Portrait image"
+              cameraLabel="Take selfie"
+              retakeLabel="Retake selfie"
+              file={selfie}
+              onTakePhoto={() => setCaptureTarget('portrait')}
+              onFileChange={setSelfie}
             />
           </div>
+
+          <Modal
+            isOpen={captureTarget !== null}
+            onClose={() => setCaptureTarget(null)}
+            title={captureTarget === 'portrait' ? 'Take a selfie' : 'Take a photo of your document'}
+            className="max-w-xl!"
+          >
+            {cameraError ? (
+              <p role="alert" className="mb-4 text-sm text-error">
+                {cameraError}
+              </p>
+            ) : (
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                onLoadedMetadata={() => setCameraReady(true)}
+                aria-label="Camera preview"
+                className={`w-full aspect-video mb-4 rounded-md bg-ink object-cover ${
+                  captureTarget === 'portrait' ? '-scale-x-100' : ''
+                }`}
+              />
+            )}
+            <div className="flex justify-end gap-3">
+              <Button variant="secondary" onClick={() => setCaptureTarget(null)}>
+                Cancel
+              </Button>
+              {!cameraError && (
+                <Button variant="primary" onClick={capturePhoto} disabled={!cameraReady}>
+                  Capture photo
+                </Button>
+              )}
+            </div>
+          </Modal>
 
           <div className="flex items-start gap-2.25 mt-4 px-3.5 py-3 rounded-lg bg-surface-light text-slate text-[11px]">
             <span className="inline-flex items-center justify-center w-[17px] h-[17px] flex-shrink-0 rounded-full bg-slate text-white text-[10px] font-black">i</span>

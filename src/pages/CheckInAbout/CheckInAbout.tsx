@@ -1,22 +1,43 @@
-import type { FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import AppIcon from '@components/AppIcon';
+import { EnrolmentService } from '@services';
+import { getCheckInEnrolment } from '@utils/checkIn';
 
-const fieldOptions = {
-  residence: ['Australia', 'New Zealand', 'Canada', 'United Kingdom', 'United States', 'Other'],
-  language: ['Mandarin', 'English', 'Spanish', 'Hindi', 'Arabic', 'Other'],
-  education: [
-    'None',
-    'Less than 1 year',
-    '1–2 years',
-    '3–5 years',
-    '6–10 years',
-    'More than 10 years',
+type Option = { label: string; value: string };
+
+// Values follow the API contract: ISO 3166-1 alpha-3 countries, ISO 639 languages,
+// and an integer number of years (the lower bound of each range).
+const COUNTRIES: Option[] = [
+  { label: 'Australia', value: 'AUS' },
+  { label: 'New Zealand', value: 'NZL' },
+  { label: 'Canada', value: 'CAN' },
+  { label: 'United Kingdom', value: 'GBR' },
+  { label: 'United States', value: 'USA' },
+];
+
+const fieldOptions: Record<'residence' | 'language' | 'education' | 'resultCountry', Option[]> = {
+  residence: COUNTRIES,
+  language: [
+    { label: 'Mandarin', value: 'zh' },
+    { label: 'English', value: 'en' },
+    { label: 'Spanish', value: 'es' },
+    { label: 'Hindi', value: 'hi' },
+    { label: 'Arabic', value: 'ar' },
+    { label: 'Other', value: 'und' }, // ISO 639-2 "undetermined"
   ],
-  resultCountry: ['Australia', 'New Zealand', 'Canada', 'United Kingdom', 'United States', 'Other'],
+  education: [
+    { label: 'None', value: '0' },
+    { label: 'Less than 1 year', value: '0' },
+    { label: '1–2 years', value: '1' },
+    { label: '3–5 years', value: '3' },
+    { label: '6–10 years', value: '6' },
+    { label: 'More than 10 years', value: '11' },
+  ],
+  resultCountry: COUNTRIES,
 };
 
-function SelectField({ id, label, options }: { id: string; label: string; options: string[] }) {
+function SelectField({ id, label, options }: { id: string; label: string; options: Option[] }) {
   return (
     <div className="flex flex-col">
       <label htmlFor={id} className="mb-1.75 text-[11px] font-bold text-slate uppercase tracking-[0.06em]">{label}</label>
@@ -25,7 +46,9 @@ function SelectField({ id, label, options }: { id: string; label: string; option
           Select an option
         </option>
         {options.map((option) => (
-          <option key={option}>{option}</option>
+          <option key={option.label} value={option.value}>
+            {option.label}
+          </option>
         ))}
       </select>
     </div>
@@ -34,11 +57,33 @@ function SelectField({ id, label, options }: { id: string; label: string; option
 
 export default function CheckInAbout() {
   const navigate = useNavigate();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    // Answers are not persisted yet — there is no check-in API.
-    navigate('/check-in/identity');
+    const enrolmentId = getCheckInEnrolment();
+    if (!enrolmentId) {
+      setError('We could not tell which test this check-in is for. Start check-in from your dashboard.');
+      return;
+    }
+
+    const form = new FormData(event.currentTarget);
+    setSaving(true);
+    setError(null);
+    try {
+      await EnrolmentService.updateCheckInDetails(enrolmentId, {
+        countryOfResidence: String(form.get('countryOfResidence')),
+        firstLanguage: String(form.get('firstLanguage')),
+        yearsOfEnglishEducation: Number(form.get('englishEducation')),
+        resultCountry: String(form.get('resultCountry')),
+      });
+      navigate('/check-in/identity');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'We could not save your answers. Please try again.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -90,9 +135,17 @@ export default function CheckInAbout() {
             />
           </div>
 
+          {error && (
+            <p role="alert" className="mt-5 text-sm text-error">
+              {error}
+            </p>
+          )}
+
           <div className="flex items-center justify-between gap-4 mt-7 pt-5.5 border-t border-border-alt md:flex-row flex-col-reverse md:items-center">
             <Link to="/dashboard" className="text-slate text-[12px] font-bold no-underline">Cancel</Link>
-            <button type="submit" className="min-h-[42px] px-5 py-2.75 rounded-[10px] border-none bg-brand-primary text-white cursor-pointer text-[13px] font-black hover:opacity-90 transition-opacity w-full md:w-auto">Continue to identity check →</button>
+            <button type="submit" disabled={saving} className="min-h-[42px] px-5 py-2.75 rounded-[10px] border-none bg-brand-primary text-white cursor-pointer text-[13px] font-black hover:opacity-90 transition-opacity w-full md:w-auto disabled:opacity-60 disabled:cursor-not-allowed">
+              {saving ? 'Saving…' : 'Continue to identity check →'}
+            </button>
           </div>
         </form>
       </div>
