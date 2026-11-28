@@ -15,6 +15,11 @@ import {
   getCurrentUser as amplifyGetCurrentUser,
   fetchAuthSession,
 } from 'aws-amplify/auth';
+import {
+  MIN_TEST_TAKER_AGE_YEARS,
+  validateGuardianDateOfBirth,
+  validateTestTakerDateOfBirth,
+} from '@utils/ageEligibility';
 
 export interface SignInCredentials {
   email: string;
@@ -27,6 +32,14 @@ export interface SignUpCredentials {
   firstName: string;
   lastName: string;
   dateOfBirth: string;
+  guardian?: {
+    firstName: string;
+    lastName: string;
+    dateOfBirth: string;
+    email: string;
+    relationship: string;
+    consentGiven: boolean;
+  };
 }
 
 export interface SignInResponse {
@@ -107,13 +120,30 @@ export async function signIn(credentials: SignInCredentials): Promise<void> {
  * Sign up a user with email and password
  * Sends a confirmation code to the email address
  *
- * Note: Date of birth is validated client-side for age verification but not stored
- * in Cognito as it's not a required User Pool attribute in the current MVP scope.
+ * Validates DOB and requires guardian details when below MIN_TEST_TAKER_AGE_YEARS
+ * before creating a Cognito account. Date of birth is persisted via POST /test-takers/v1/me after sign-in.
  *
- * @param credentials - Email, password, name, and date of birth information
- * @throws Error if sign-up fails
+ * @param credentials - Email, password, name, date of birth, and optional guardian information
+ * @throws Error if sign-up fails or DOB is invalid/ineligible without guardian details
  */
 export async function signUp(credentials: SignUpCredentials): Promise<void> {
+  const dobError = validateTestTakerDateOfBirth(
+    credentials.dateOfBirth,
+    MIN_TEST_TAKER_AGE_YEARS,
+    new Date(),
+    Boolean(credentials.guardian)
+  );
+  if (dobError) {
+    throw new Error(dobError);
+  }
+
+  if (credentials.guardian) {
+    const guardianDobError = validateGuardianDateOfBirth(credentials.guardian.dateOfBirth);
+    if (guardianDobError) {
+      throw new Error(guardianDobError);
+    }
+  }
+
   try {
     console.log('signUp: Creating user account...');
 
@@ -127,7 +157,7 @@ export async function signUp(credentials: SignUpCredentials): Promise<void> {
           email: credentials.email,
           given_name: credentials.firstName,
           family_name: credentials.lastName,
-          // Date of birth is validated client-side but not stored in Cognito
+          // Date of birth is validated client-side and persisted via POST /test-takers/v1/me
         },
       },
     });

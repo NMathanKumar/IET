@@ -18,11 +18,11 @@ export interface PendingProfileData {
   termsAccepted: boolean;
   /** Terms version — required for API contract (REQUIRED) */
   termsVersion: string;
-  /** Guardian data if user under 18 (CONDITIONAL) */
+  /** Guardian data if user under minimum age (CONDITIONAL) */
   guardian?: {
     firstName: string;
     lastName: string;
-    dateOfBirth: string;  // ✅ Guardian's own DOB
+    dateOfBirth: string;
     email: string;
     relationship: string;
     termsAccepted: boolean;

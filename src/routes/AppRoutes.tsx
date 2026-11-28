@@ -4,7 +4,7 @@
 
 import { useNavigate, Routes, Route, Navigate } from 'react-router-dom';
 import { SignIn } from '@components/auth/SignIn';
-import { SignUp } from '@components/auth/SignUp';
+import { SignUp, type SignUpCredentials } from '@components/auth/SignUp';
 import { ConfirmSignUp } from '@components/auth/ConfirmSignUp';
 import Dashboard from '../pages/Dashboard/Dashboard';
 import Results from '../pages/Results/Results';
@@ -24,6 +24,7 @@ import {
   signUp as authSignUp,
   confirmSignUp as authConfirmSignUp,
   getAuthSession,
+  signOut as authSignOut,
 } from '@services/auth';
 import { useAuth } from '@hooks/useAuth';
 import { useUserProfileContext } from '@context/UserProfileContext';
@@ -34,6 +35,13 @@ import {
   getPendingProfile,
   clearPendingProfile,
 } from '@utils/pendingProfileStorage';
+import {
+  MIN_TEST_TAKER_AGE_YEARS,
+  isUnderMinimumAgeError,
+  mapTestTakerRegistrationError,
+  validateGuardianDateOfBirth,
+  validateTestTakerDateOfBirth,
+} from '@utils/ageEligibility';
 
 /**
  * Component that handles sign-in and uses auth context
@@ -78,23 +86,24 @@ function SignInPage() {
         gender: (pendingData.gender || 'PREFER_NOT_TO_SAY') as Gender,
         termsAccepted: pendingData.termsAccepted,
         termsVersion: pendingData.termsVersion,
-        guardian: pendingData.guardian ? {
-          name: `${pendingData.guardian.firstName} ${pendingData.guardian.lastName}`,
-          dateOfBirth: pendingData.guardian.dateOfBirth,
-          email: pendingData.guardian.email,
-          relationship: pendingData.guardian.relationship,
-          termsAccepted: pendingData.guardian.termsAccepted,
-          termsVersion: pendingData.termsVersion,
-        } : undefined,
+        guardian: pendingData.guardian
+          ? {
+              name: `${pendingData.guardian.firstName} ${pendingData.guardian.lastName}`,
+              dateOfBirth: pendingData.guardian.dateOfBirth,
+              email: pendingData.guardian.email,
+              relationship: pendingData.guardian.relationship,
+              termsAccepted: pendingData.guardian.termsAccepted,
+              termsVersion: pendingData.termsVersion,
+            }
+          : undefined,
       };
 
       await EnrolmentService.createTestTaker(testTakerData);
-      
+
       // Clear pending data after successful creation
       clearPendingProfile();
 
-      // ✅ NEW: Refresh profile in context so sidebar updates immediately
-      // Without waiting for page navigation or refresh
+      // Refresh profile in context so sidebar updates immediately
       await refreshProfile();
       console.log('[SignInPage] Profile refreshed after creation - sidebar should update');
     } catch (profileError) {
@@ -104,6 +113,17 @@ function SignInPage() {
         status: (profileError as any)?.status,
         statusText: (profileError as any)?.statusText,
       });
+
+      if (isUnderMinimumAgeError(profileError)) {
+        clearPendingProfile();
+      }
+
+      throw new Error(
+        mapTestTakerRegistrationError(
+          profileError,
+          'We could not complete your profile setup. Please try signing in again.'
+        )
+      );
     }
   };
 
@@ -113,6 +133,8 @@ function SignInPage() {
   }): Promise<void> => {
     const timestamp = new Date().toISOString();
     console.log(`[${timestamp}] SignInPage: handleSignInSubmit called`);
+
+    let didSetAuthenticatedUser = false;
 
     try {
       await authSignIn(credentials);
@@ -131,11 +153,12 @@ function SignInPage() {
         throw new Error('User authenticated but user data is unavailable');
       }
 
-      // Update AuthProvider state directly
+      // Update AuthProvider state directly so UserProfileContext can refresh on profile creation
       console.log(
         `[${timestamp}] SignInPage: Calling setAuthenticatedUser with user: ${currentUser.username}`
       );
       setAuthenticatedUser(currentUser);
+      didSetAuthenticatedUser = true;
       console.log(`[${timestamp}] SignInPage: AuthProvider state updated successfully`);
 
       // Now that user is authenticated with valid token, create profile if pending
@@ -148,6 +171,11 @@ function SignInPage() {
       navigate('/dashboard', { replace: true });
       console.log(`[${timestamp}] SignInPage: Navigation triggered`);
     } catch (error) {
+      if (didSetAuthenticatedUser) {
+        setAuthenticatedUser(null);
+        await authSignOut().catch(() => undefined);
+      }
+
       const message = error instanceof Error ? error.message : 'Authentication failed';
       console.error(`[${new Date().toISOString()}] SignInPage: handleSignInSubmit error:`, message);
       throw new Error(message);
@@ -165,22 +193,27 @@ export function AppRoutes(): React.JSX.Element {
    * Stores profile data for creation after confirmation and sign-in
    * NEVER stores password
    */
-  const handleSignUpSubmit = async (credentials: {
-    email: string;
-    password: string;
-    firstName: string;
-    lastName: string;
-    dateOfBirth: string;
-    gender: string;
-    termsAccepted: boolean;
-    termsVersion: string;
-    guardian?: any;
-  }): Promise<void> => {
+  const handleSignUpSubmit = async (credentials: SignUpCredentials): Promise<void> => {
     try {
+      const dobError = validateTestTakerDateOfBirth(
+        credentials.dateOfBirth,
+        MIN_TEST_TAKER_AGE_YEARS,
+        new Date(),
+        Boolean(credentials.guardian)
+      );
+      if (dobError) {
+        throw new Error(dobError);
+      }
+
+      if (credentials.guardian) {
+        const guardianDobError = validateGuardianDateOfBirth(credentials.guardian.dateOfBirth);
+        if (guardianDobError) {
+          throw new Error(guardianDobError);
+        }
+      }
+
       // Store NON-SENSITIVE profile data (NOT password) for use after email confirmation and sign-in
       // Password is explicitly NOT stored - it's used only for Cognito sign-up
-      // ✅ NOW INCLUDES: termsAccepted, termsVersion, guardian
-      
       setPendingProfile({
         firstName: credentials.firstName,
         lastName: credentials.lastName,
@@ -188,14 +221,16 @@ export function AppRoutes(): React.JSX.Element {
         gender: credentials.gender,
         termsAccepted: credentials.termsAccepted,
         termsVersion: credentials.termsVersion,
-        guardian: credentials.guardian ? {
-          firstName: credentials.guardian.firstName,
-          lastName: credentials.guardian.lastName,
-          dateOfBirth: credentials.guardian.dateOfBirth,  // ✅ Store guardian's DOB
-          email: credentials.guardian.email,
-          relationship: credentials.guardian.relationship,
-          termsAccepted: credentials.guardian.consentGiven,
-        } : undefined,
+        guardian: credentials.guardian
+          ? {
+              firstName: credentials.guardian.firstName,
+              lastName: credentials.guardian.lastName,
+              dateOfBirth: credentials.guardian.dateOfBirth,
+              email: credentials.guardian.email,
+              relationship: credentials.guardian.relationship,
+              termsAccepted: credentials.guardian.consentGiven,
+            }
+          : undefined,
       });
 
       await authSignUp(credentials);
@@ -206,7 +241,7 @@ export function AppRoutes(): React.JSX.Element {
         state: { email: credentials.email },
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Account creation failed';
+      const message = mapTestTakerRegistrationError(error, 'Account creation failed');
       console.error('Sign up error:', message);
       throw new Error(message);
     }

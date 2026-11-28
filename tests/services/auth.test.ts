@@ -162,6 +162,58 @@ describe('auth service', () => {
 
       await expect(signUp(credentials)).rejects.toThrow('Password must be at least 12 characters');
     });
+
+    it('rejects users below the minimum age without guardian details before calling Amplify signUp', async () => {
+      const underAgeDob = new Date();
+      underAgeDob.setFullYear(underAgeDob.getFullYear() - 17);
+      const dob = `${underAgeDob.getFullYear()}-${String(underAgeDob.getMonth() + 1).padStart(
+        2,
+        '0'
+      )}-${String(underAgeDob.getDate()).padStart(2, '0')}`;
+
+      await expect(
+        signUp({
+          email: 'minor@example.com',
+          password: 'Password123!',
+          firstName: 'Young',
+          lastName: 'User',
+          dateOfBirth: dob,
+        })
+      ).rejects.toThrow('You must be at least 18 years old');
+
+      expect(mockedSignUp).not.toHaveBeenCalled();
+    });
+
+    it('allows users below the minimum age when guardian details are provided', async () => {
+      mockedSignUp.mockResolvedValue({
+        userId: 'minor-user-id',
+        nextStep: { signUpStep: 'CONFIRM_SIGN_UP' },
+      } as any);
+      const underAgeDob = new Date();
+      underAgeDob.setFullYear(underAgeDob.getFullYear() - 17);
+      const dob = `${underAgeDob.getFullYear()}-${String(underAgeDob.getMonth() + 1).padStart(
+        2,
+        '0'
+      )}-${String(underAgeDob.getDate()).padStart(2, '0')}`;
+
+      await signUp({
+        email: 'minor@example.com',
+        password: 'Password123!',
+        firstName: 'Young',
+        lastName: 'User',
+        dateOfBirth: dob,
+        guardian: {
+          firstName: 'Grace',
+          lastName: 'User',
+          dateOfBirth: '1975-06-01',
+          email: 'guardian@example.com',
+          relationship: 'parent',
+          consentGiven: true,
+        },
+      });
+
+      expect(mockedSignUp).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('confirmSignUp', () => {

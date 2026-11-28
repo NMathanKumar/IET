@@ -1,6 +1,14 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import signupStudent from '@assets/idp-signup-student.png';
+import {
+  MIN_TEST_TAKER_AGE_YEARS,
+  buildUnderageGuardianNotice,
+  isBelowMinimumAge,
+  mapTestTakerRegistrationError,
+  validateDateOfBirthValue,
+  validateGuardianDateOfBirth,
+} from '@utils/ageEligibility';
 
 export interface GuardianDetails {
   firstName: string;
@@ -29,16 +37,8 @@ export interface SignUpProps {
   onSubmit?: (credentials: SignUpCredentials) => Promise<void>;
 }
 
-export function isUnder18(dateOfBirth: string) {
-  const birthDate = new Date(`${dateOfBirth}T00:00:00`);
-  if (Number.isNaN(birthDate.getTime())) return false;
-  const today = new Date();
-  let age = today.getFullYear() - birthDate.getFullYear();
-  const birthdayHasPassed =
-    today.getMonth() > birthDate.getMonth() ||
-    (today.getMonth() === birthDate.getMonth() && today.getDate() >= birthDate.getDate());
-  if (!birthdayHasPassed) age -= 1;
-  return age < 18;
+export function isUnder18(dateOfBirth: string): boolean {
+  return isBelowMinimumAge(dateOfBirth);
 }
 
 function validatePassword(password: string): string | null {
@@ -80,11 +80,13 @@ export function SignUp({ onSubmit }: SignUpProps) {
   const [guardianFirstName, setGuardianFirstName] = useState('');
   const [guardianLastName, setGuardianLastName] = useState('');
   const [guardianDateOfBirth, setGuardianDateOfBirth] = useState('');
+  const [guardianDateOfBirthError, setGuardianDateOfBirthError] = useState('');
   const [guardianCountry, setGuardianCountry] = useState('');
   const [guardianRelationship, setGuardianRelationship] = useState('');
   const [guardianRelationshipDetails, setGuardianRelationshipDetails] = useState('');
   const [guardianEmail, setGuardianEmail] = useState('');
   const [guardianConsent, setGuardianConsent] = useState(false);
+  const [guardianError, setGuardianError] = useState('');
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,12 +99,30 @@ export function SignUp({ onSubmit }: SignUpProps) {
     setPasswordError(value ? validatePassword(value) : null);
   };
 
+  const handleDateOfBirthChange = (value: string) => {
+    setDateOfBirth(value);
+    setDateOfBirthError(value ? (validateDateOfBirthValue(value) ?? '') : '');
+    if (!value || !isUnder18(value)) {
+      setGuardianError('');
+      setGuardianDateOfBirthError('');
+    }
+  };
+
+  const handleGuardianDateOfBirthChange = (value: string) => {
+    setGuardianDateOfBirth(value);
+    setGuardianError('');
+    setGuardianDateOfBirthError(value ? (validateGuardianDateOfBirth(value) ?? '') : '');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setGuardianError('');
+    setGuardianDateOfBirthError('');
 
-    if (!dateOfBirth) {
-      setDateOfBirthError('Enter your date of birth to continue.');
+    const dobError = validateDateOfBirthValue(dateOfBirth);
+    if (dobError) {
+      setDateOfBirthError(dobError);
       return;
     }
 
@@ -112,12 +132,37 @@ export function SignUp({ onSubmit }: SignUpProps) {
       return;
     }
 
-    if (
-      needsGuardian &&
-      guardianEmail.trim().toLowerCase() === email.trim().toLowerCase()
-    ) {
-      setError("The parent or guardian's email must be different from the test taker's email.");
-      return;
+    if (needsGuardian) {
+      if (
+        !guardianFirstName.trim() ||
+        !guardianLastName.trim() ||
+        !guardianDateOfBirth ||
+        !guardianCountry ||
+        !guardianRelationship ||
+        (guardianRelationship === 'other' && !guardianRelationshipDetails.trim()) ||
+        !guardianEmail.trim()
+      ) {
+        setGuardianError('Please complete all required parent or guardian details to continue.');
+        return;
+      }
+
+      const guardianDobError = validateGuardianDateOfBirth(guardianDateOfBirth);
+      if (guardianDobError) {
+        setGuardianDateOfBirthError(guardianDobError);
+        return;
+      }
+
+      if (guardianEmail.trim().toLowerCase() === email.trim().toLowerCase()) {
+        setError("The parent or guardian's email must be different from the test taker's email.");
+        return;
+      }
+
+      if (!guardianConsent) {
+        setGuardianError(
+          `Parent or guardian consent is required for test takers under ${MIN_TEST_TAKER_AGE_YEARS}.`
+        );
+        return;
+      }
     }
 
     if (!onSubmit) {
@@ -135,7 +180,7 @@ export function SignUp({ onSubmit }: SignUpProps) {
         dateOfBirth,
         gender: '',
         termsVersion: '1.0',
-        termsAccepted,
+        termsAccepted: needsGuardian ? guardianConsent : termsAccepted,
         guardian: needsGuardian
           ? {
               firstName: guardianFirstName,
@@ -151,8 +196,7 @@ export function SignUp({ onSubmit }: SignUpProps) {
           : undefined,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'An unknown error occurred';
-      setError(message);
+      setError(mapTestTakerRegistrationError(err, 'An unknown error occurred'));
     } finally {
       setIsLoading(false);
     }
@@ -207,7 +251,10 @@ export function SignUp({ onSubmit }: SignUpProps) {
 
           {/* Error */}
           {error && (
-            <div className="mb-3 sm:mb-4 md:mb-4 p-2.5 sm:p-3 md:p-3.5 rounded-lg bg-surface-error-light border border-surface-error-light text-brand-red text-xs sm:text-xs md:text-[13px] leading-relaxed">
+            <div
+              role="alert"
+              className="mb-3 sm:mb-4 md:mb-4 p-2.5 sm:p-3 md:p-3.5 rounded-lg bg-surface-error-light border border-surface-error-light text-brand-red text-xs sm:text-xs md:text-[13px] leading-relaxed"
+            >
               {error}
             </div>
           )}
@@ -314,70 +361,116 @@ export function SignUp({ onSubmit }: SignUpProps) {
               autoComplete="bday"
               value={dateOfBirth}
               max={todayIso()}
-              onChange={(e) => {
-                setDateOfBirth(e.target.value);
-                setDateOfBirthError('');
-              }}
+              aria-invalid={Boolean(dateOfBirthError) || undefined}
+              aria-describedby={
+                dateOfBirthError
+                  ? 'dob-error'
+                  : needsGuardian
+                    ? 'dob-underage-notice'
+                    : undefined
+              }
+              onChange={(e) => handleDateOfBirthChange(e.target.value)}
               disabled={isLoading}
               required
               className="w-full px-3 py-2.5 text-sm border border-border-default rounded-lg bg-white text-slate outline-none disabled:bg-gray-100 disabled:cursor-not-allowed"
             />
             {dateOfBirthError && (
-              <p className="text-brand-red text-xs mt-1">{dateOfBirthError}</p>
+              <p id="dob-error" role="alert" className="text-brand-red text-xs mt-1">
+                {dateOfBirthError}
+              </p>
+            )}
+            {needsGuardian && !dateOfBirthError && (
+              <p id="dob-underage-notice" className="text-slate text-xs mt-1">
+                {buildUnderageGuardianNotice(MIN_TEST_TAKER_AGE_YEARS)}
+              </p>
             )}
           </div>
 
           {/* Guardian Section */}
           {needsGuardian && (
-            <div className="mb-6 pt-6 border-t border-border-default">
-              <h2 className="text-base font-semibold text-ink mb-2">Parent or guardian details</h2>
+            <div className="mb-4 pt-6 border-t border-border-default">
+              <h2 className="text-base font-bold text-ink mb-2">Parent or guardian details</h2>
               <p className="text-xs text-slate mb-4">
                 As the test taker is a minor, parent or guardian details are required to complete the sign up.
               </p>
 
+              {guardianError && (
+                <div
+                  role="alert"
+                  className="mb-4 p-3 rounded-lg bg-surface-error-light border border-surface-error-light text-brand-red text-xs leading-relaxed"
+                >
+                  {guardianError}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                 <div>
-                  <label htmlFor="g-first-name" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">First name *</label>
+                  <label htmlFor="g-first-name" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">
+                    First name <span aria-hidden="true" className="text-brand-primary">*</span>
+                  </label>
                   <input
                     id="g-first-name"
                     autoComplete="off"
                     value={guardianFirstName}
-                    onChange={(e) => setGuardianFirstName(e.target.value)}
+                    onChange={(e) => {
+                      setGuardianFirstName(e.target.value);
+                      setGuardianError('');
+                    }}
                     disabled={isLoading}
                     required
                     className="w-full px-3 py-2.5 border border-border-default rounded-lg bg-white text-ink text-sm outline-none disabled:bg-gray-100 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
-                  <label htmlFor="g-last-name" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">Last name *</label>
+                  <label htmlFor="g-last-name" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">
+                    Last name <span aria-hidden="true" className="text-brand-primary">*</span>
+                  </label>
                   <input
                     id="g-last-name"
                     autoComplete="off"
                     value={guardianLastName}
-                    onChange={(e) => setGuardianLastName(e.target.value)}
+                    onChange={(e) => {
+                      setGuardianLastName(e.target.value);
+                      setGuardianError('');
+                    }}
                     disabled={isLoading}
                     required
                     className="w-full px-3 py-2.5 border border-border-default rounded-lg bg-white text-ink text-sm outline-none disabled:bg-gray-100 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
-                  <label htmlFor="g-dob" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">Date of birth *</label>
+                  <label htmlFor="g-dob" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">
+                    Date of birth <span aria-hidden="true" className="text-brand-primary">*</span>
+                  </label>
                   <input
                     id="g-dob"
                     type="date"
+                    max={todayIso()}
                     value={guardianDateOfBirth}
-                    onChange={(e) => setGuardianDateOfBirth(e.target.value)}
+                    aria-invalid={Boolean(guardianDateOfBirthError) || undefined}
+                    aria-describedby={guardianDateOfBirthError ? 'g-dob-error' : undefined}
+                    onChange={(e) => handleGuardianDateOfBirthChange(e.target.value)}
                     disabled={isLoading}
                     required
                     className="w-full px-3 py-2.5 border border-border-default rounded-lg bg-white text-slate text-sm outline-none disabled:bg-gray-100 disabled:cursor-not-allowed"
                   />
+                  {guardianDateOfBirthError && (
+                    <p id="g-dob-error" role="alert" className="text-brand-red text-xs mt-1">
+                      {guardianDateOfBirthError}
+                    </p>
+                  )}
                 </div>
                 <div>
-                  <label htmlFor="g-country" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">Country of residence *</label>
+                  <label htmlFor="g-country" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">
+                    Country of residence <span aria-hidden="true" className="text-brand-primary">*</span>
+                  </label>
                   <select
                     id="g-country"
                     value={guardianCountry}
-                    onChange={(e) => setGuardianCountry(e.target.value)}
+                    onChange={(e) => {
+                      setGuardianCountry(e.target.value);
+                      setGuardianError('');
+                    }}
                     disabled={isLoading}
                     required
                     className="w-full px-3 py-2.5 border border-border-default rounded-lg bg-white text-ink text-sm outline-none disabled:bg-gray-100 disabled:cursor-not-allowed"
@@ -391,11 +484,16 @@ export function SignUp({ onSubmit }: SignUpProps) {
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="g-relationship" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">Relationship *</label>
+                  <label htmlFor="g-relationship" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">
+                    Relationship to test taker <span aria-hidden="true" className="text-brand-primary">*</span>
+                  </label>
                   <select
                     id="g-relationship"
                     value={guardianRelationship}
-                    onChange={(e) => setGuardianRelationship(e.target.value)}
+                    onChange={(e) => {
+                      setGuardianRelationship(e.target.value);
+                      setGuardianError('');
+                    }}
                     disabled={isLoading}
                     required
                     className="w-full px-3 py-2.5 border border-border-default rounded-lg bg-white text-ink text-sm outline-none disabled:bg-gray-100 disabled:cursor-not-allowed"
@@ -408,12 +506,17 @@ export function SignUp({ onSubmit }: SignUpProps) {
                 </div>
                 {guardianRelationship === 'other' && (
                   <div className="md:col-span-2">
-                    <label htmlFor="g-details" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">Relationship details *</label>
+                    <label htmlFor="g-details" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">
+                      Please provide relationship details <span aria-hidden="true" className="text-brand-primary">*</span>
+                    </label>
                     <input
                       id="g-details"
-                      placeholder="Describe your relationship"
+                      placeholder="Describe your relationship to the test taker"
                       value={guardianRelationshipDetails}
-                      onChange={(e) => setGuardianRelationshipDetails(e.target.value)}
+                      onChange={(e) => {
+                        setGuardianRelationshipDetails(e.target.value);
+                        setGuardianError('');
+                      }}
                       disabled={isLoading}
                       required
                       className="w-full px-3 py-2.5 border border-border-default rounded-lg bg-white text-ink text-sm outline-none disabled:bg-gray-100 disabled:cursor-not-allowed"
@@ -421,14 +524,19 @@ export function SignUp({ onSubmit }: SignUpProps) {
                   </div>
                 )}
                 <div className="md:col-span-2">
-                  <label htmlFor="g-email" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">Email address *</label>
+                  <label htmlFor="g-email" className="block text-xs font-bold text-slate uppercase tracking-wide mb-2">
+                    Email address of parent or guardian <span aria-hidden="true" className="text-brand-primary">*</span>
+                  </label>
                   <input
                     id="g-email"
                     type="email"
                     autoComplete="off"
                     placeholder="guardian@example.com"
                     value={guardianEmail}
-                    onChange={(e) => setGuardianEmail(e.target.value)}
+                    onChange={(e) => {
+                      setGuardianEmail(e.target.value);
+                      setGuardianError('');
+                    }}
                     disabled={isLoading}
                     required
                     className="w-full px-3 py-2.5 border border-border-default rounded-lg bg-white text-ink text-sm outline-none disabled:bg-gray-100 disabled:cursor-not-allowed"
@@ -436,21 +544,29 @@ export function SignUp({ onSubmit }: SignUpProps) {
                 </div>
               </div>
 
-              <div className="mb-4 p-3 rounded-lg bg-surface-brand border-l-4 border-brand-primary flex gap-2">
-                <span className="text-brand-primary flex-shrink-0">ℹ️</span>
+              <div className="mb-4 px-3.5 py-3 rounded-lg bg-surface-brand border border-brand-primary/20 flex items-center gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="w-[18px] h-[18px] rounded-full bg-brand-primary text-white text-[11px] font-bold inline-flex items-center justify-center flex-shrink-0"
+                >
+                  !
+                </span>
                 <p className="text-slate text-xs leading-relaxed m-0">
                   The parent or guardian may be contacted to confirm their details and provide consent.
                 </p>
               </div>
 
-              <label className="flex items-start gap-2.5 text-slate cursor-pointer text-xs leading-relaxed mb-4">
+              <label className="flex items-start gap-2.5 text-slate cursor-pointer text-xs leading-relaxed mb-6">
                 <input
                   type="checkbox"
                   checked={guardianConsent}
-                  onChange={(e) => setGuardianConsent(e.target.checked)}
+                  onChange={(e) => {
+                    setGuardianConsent(e.target.checked);
+                    setGuardianError('');
+                  }}
                   disabled={isLoading}
                   required
-                  className="w-[18px] h-[18px] mt-0.5 flex-shrink-0 accent-grey-medium-alt cursor-pointer"
+                  className="w-[15px] h-[15px] mt-0.5 flex-shrink-0 accent-brand-primary cursor-pointer"
                 />
                 <span>
                   I am the parent or legal guardian of this test taker and I agree to the{' '}
@@ -460,21 +576,23 @@ export function SignUp({ onSubmit }: SignUpProps) {
             </div>
           )}
 
-          {/* Terms Checkbox */}
-          <label className="flex items-start gap-2 mb-6 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={termsAccepted}
-              onChange={(e) => setTermsAccepted(e.target.checked)}
-              disabled={isLoading}
-              required
-              className="w-[15px] h-[15px] mt-0.5 flex-shrink-0 accent-brand-primary cursor-pointer"
-            />
-            <span className="text-xs text-slate leading-relaxed">
-              I agree to the{' '}
-              <strong className="text-brand-primary font-bold">Terms of Service and Privacy Policy</strong>
-            </span>
-          </label>
+          {/* Terms Checkbox (shown for independent 18+ registration) */}
+          {!needsGuardian && (
+            <label className="flex items-start gap-2 mb-6 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={termsAccepted}
+                onChange={(e) => setTermsAccepted(e.target.checked)}
+                disabled={isLoading}
+                required
+                className="w-[15px] h-[15px] mt-0.5 flex-shrink-0 accent-brand-primary cursor-pointer"
+              />
+              <span className="text-xs text-slate leading-relaxed">
+                I agree to the{' '}
+                <strong className="text-brand-primary font-bold">Terms of Service and Privacy Policy</strong>
+              </span>
+            </label>
+          )}
 
           {/* Submit */}
           <button
