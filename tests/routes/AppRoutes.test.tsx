@@ -7,14 +7,17 @@ import {
   signUp as authSignUp,
   confirmSignUp as authConfirmSignUp,
   getAuthSession,
+  signOut as authSignOut,
 } from '@services/auth';
 import { EnrolmentService } from '@services';
+import { ApiError } from '@services/apiClient';
 import {
   setPendingProfile,
   getPendingProfile,
   clearPendingProfile,
   type PendingProfileData,
 } from '@utils/pendingProfileStorage';
+import { UNDER_MINIMUM_AGE_CODE } from '@utils/ageEligibility';
 
 type Handler = (...args: never[]) => Promise<void>;
 
@@ -60,6 +63,7 @@ jest.mock('@services/auth', () => ({
   signUp: jest.fn(),
   confirmSignUp: jest.fn(),
   getAuthSession: jest.fn(),
+  signOut: jest.fn(),
   resetPassword: jest.fn(),
   confirmResetPassword: jest.fn(),
 }));
@@ -89,6 +93,7 @@ const mockedGetCurrentUser = jest.mocked(getCurrentUser);
 const mockedSignUp = jest.mocked(authSignUp);
 const mockedConfirmSignUp = jest.mocked(authConfirmSignUp);
 const mockedGetAuthSession = jest.mocked(getAuthSession);
+const mockedSignOut = jest.mocked(authSignOut);
 const mockedCreateTestTaker = jest.mocked(EnrolmentService.createTestTaker);
 const mockedSetPendingProfile = jest.mocked(setPendingProfile);
 const mockedGetPendingProfile = jest.mocked(getPendingProfile);
@@ -145,6 +150,7 @@ describe('AppRoutes', () => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockedGetPendingProfile.mockReturnValue(null);
+    mockedSignOut.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -288,17 +294,42 @@ describe('AppRoutes', () => {
       expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
     });
 
-    it('keeps the pending profile and still navigates when profile creation fails', async () => {
+    it('clears pending profile, resets auth, and halts navigation on UNDER_MINIMUM_AGE', async () => {
       mockedGetPendingProfile.mockReturnValue(PENDING);
       mockedCreateTestTaker.mockRejectedValue(
-        Object.assign(new Error('Unprocessable'), { status: 422, statusText: 'Unprocessable' })
+        new ApiError(422, 'Unprocessable Entity', 'Under minimum age', {
+          code: UNDER_MINIMUM_AGE_CODE,
+        })
       );
 
-      expect(await run('signIn', CREDENTIALS)).toBeNull();
+      const error = await run('signIn', CREDENTIALS);
 
-      expect(mockedClearPendingProfile).not.toHaveBeenCalled();
+      expect(error?.message).toBe(
+        'You must be at least 18 years old to create an account and take the IDP English Test.'
+      );
+      expect(mockedClearPendingProfile).toHaveBeenCalledTimes(1);
+      expect(mockSetAuthenticatedUser).toHaveBeenLastCalledWith(null);
+      expect(mockedSignOut).toHaveBeenCalledTimes(1);
       expect(mockRefreshProfile).not.toHaveBeenCalled();
-      expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('keeps pending profile, resets auth, and halts navigation on other profile creation failures', async () => {
+      mockedGetPendingProfile.mockReturnValue(PENDING);
+      mockedCreateTestTaker.mockRejectedValue(
+        new ApiError(500, 'Internal Server Error', 'Database unavailable')
+      );
+
+      const error = await run('signIn', CREDENTIALS);
+
+      expect(error?.message).toBe(
+        'We could not complete your profile setup. Please try signing in again.'
+      );
+      expect(mockedClearPendingProfile).not.toHaveBeenCalled();
+      expect(mockSetAuthenticatedUser).toHaveBeenLastCalledWith(null);
+      expect(mockedSignOut).toHaveBeenCalledTimes(1);
+      expect(mockRefreshProfile).not.toHaveBeenCalled();
+      expect(mockNavigate).not.toHaveBeenCalled();
     });
   });
 
@@ -341,15 +372,23 @@ describe('AppRoutes', () => {
       });
     });
 
-    it('stores guardian details with consent as terms acceptance', async () => {
+    it('stores guardian details with consent as terms acceptance for under-18 sign-up', async () => {
       mockedSignUp.mockResolvedValue(undefined as never);
+      const underAgeDob = new Date();
+      underAgeDob.setFullYear(underAgeDob.getFullYear() - 17);
+      const dob = `${underAgeDob.getFullYear()}-${String(underAgeDob.getMonth() + 1).padStart(
+        2,
+        '0'
+      )}-${String(underAgeDob.getDate()).padStart(2, '0')}`;
 
       await run('signUp', {
         ...SIGN_UP,
+        dateOfBirth: dob,
         guardian: {
           firstName: 'Grace',
           lastName: 'Lee',
           dateOfBirth: '1975-06-01',
+          country: 'Australia',
           email: 'guardian@example.com',
           relationship: 'parent',
           consentGiven: true,
@@ -358,6 +397,7 @@ describe('AppRoutes', () => {
 
       expect(mockedSetPendingProfile).toHaveBeenCalledWith(
         expect.objectContaining({
+          dateOfBirth: dob,
           guardian: {
             firstName: 'Grace',
             lastName: 'Lee',
@@ -368,6 +408,68 @@ describe('AppRoutes', () => {
           },
         })
       );
+    });
+
+    it('rejects sign-up when guardian dateOfBirth is invalid before storing profile or calling Cognito', async () => {
+      const underAgeDob = new Date();
+      underAgeDob.setFullYear(underAgeDob.getFullYear() - 17);
+      const dob = `${underAgeDob.getFullYear()}-${String(underAgeDob.getMonth() + 1).padStart(
+        2,
+        '0'
+      )}-${String(underAgeDob.getDate()).padStart(2, '0')}`;
+
+      const error = await run('signUp', {
+        ...SIGN_UP,
+        dateOfBirth: dob,
+        guardian: {
+          firstName: 'Grace',
+          lastName: 'Lee',
+          dateOfBirth: '',
+          country: 'Australia',
+          email: 'guardian@example.com',
+          relationship: 'parent',
+          consentGiven: true,
+        },
+      });
+
+      expect(error?.message).toBe('Enter the parent or guardian date of birth to continue.');
+      expect(mockedSetPendingProfile).not.toHaveBeenCalled();
+      expect(mockedSignUp).not.toHaveBeenCalled();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('rejects under-minimum-age sign-up without guardian details before storing profile or calling Cognito', async () => {
+      const underAgeDob = new Date();
+      underAgeDob.setFullYear(underAgeDob.getFullYear() - 17);
+      const dob = `${underAgeDob.getFullYear()}-${String(underAgeDob.getMonth() + 1).padStart(
+        2,
+        '0'
+      )}-${String(underAgeDob.getDate()).padStart(2, '0')}`;
+
+      const error = await run('signUp', {
+        ...SIGN_UP,
+        dateOfBirth: dob,
+      });
+
+      expect(error?.message).toBe(
+        'You must be at least 18 years old to create an account and take the IDP English Test.'
+      );
+      expect(mockedSetPendingProfile).not.toHaveBeenCalled();
+      expect(mockedSignUp).not.toHaveBeenCalled();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('surfaces a clear message if sign-up throws UNDER_MINIMUM_AGE', async () => {
+      mockedSignUp.mockRejectedValue(
+        new ApiError(422, 'Unprocessable Entity', 'Raw error', { code: UNDER_MINIMUM_AGE_CODE })
+      );
+
+      const error = await run('signUp', SIGN_UP);
+
+      expect(error?.message).toBe(
+        'You must be at least 18 years old to create an account and take the IDP English Test.'
+      );
+      expect(mockNavigate).not.toHaveBeenCalled();
     });
 
     it('rethrows the sign-up error and does not navigate', async () => {

@@ -15,6 +15,7 @@ export interface Env {
   VITE_COGNITO_DOMAIN: string;
   VITE_REDIRECT_SIGN_IN: string;
   VITE_REDIRECT_SIGN_OUT: string;
+  VITE_MIN_TEST_TAKER_AGE_YEARS?: string;
 }
 
 /**
@@ -34,5 +35,6 @@ export function getEnv(): Env {
     VITE_COGNITO_DOMAIN: import.meta.env.VITE_COGNITO_DOMAIN,
     VITE_REDIRECT_SIGN_IN: import.meta.env.VITE_REDIRECT_SIGN_IN,
     VITE_REDIRECT_SIGN_OUT: import.meta.env.VITE_REDIRECT_SIGN_OUT,
+    VITE_MIN_TEST_TAKER_AGE_YEARS: import.meta.env.VITE_MIN_TEST_TAKER_AGE_YEARS,
   };
 }
