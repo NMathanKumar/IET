@@ -5,6 +5,7 @@ import {
   deleteTestTaker,
   getEnrolments,
 } from '@services/enrolment/testtaker';
+import { UserProfileStatus } from '@services/enrolment/types/shared.types';
 import { apiRequest } from '@services/apiClient';
 
 jest.mock('@services/apiClient', () => ({
@@ -23,8 +24,22 @@ describe('testtaker service', () => {
   });
 
   it('getTestTaker calls GET /test-takers/v1/me and returns the profile', async () => {
-    respond({ givenName: 'Agnes' });
-    await expect(getTestTaker()).resolves.toEqual({ givenName: 'Agnes' });
+    respond({
+      id: 'profile-1',
+      sub: 'sub-1',
+      givenName: 'Agnes',
+      familyName: 'Lee',
+      email: 'agnes@example.com',
+      status: UserProfileStatus.ACTIVE,
+    });
+    await expect(getTestTaker()).resolves.toEqual({
+      id: 'profile-1',
+      sub: 'sub-1',
+      givenName: 'Agnes',
+      familyName: 'Lee',
+      email: 'agnes@example.com',
+      status: UserProfileStatus.ACTIVE,
+    });
     expect(mockApiRequest).toHaveBeenCalledWith('/test-takers/v1/me', 'GET');
   });
 

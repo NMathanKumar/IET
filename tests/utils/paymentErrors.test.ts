@@ -2,6 +2,7 @@ import { ApiError } from '@services/apiClient';
 import { EnrolmentStatus, PaymentStatus } from '@services/enrolment/types/shared.types';
 import {
   buildSupportMailtoHref,
+  DUPLICATE_ACCOUNT_CODE,
   formatLocalDateDDMMYYYY,
   formatPurchaseLimitMessage,
   isPaymentCompleted,
@@ -127,6 +128,42 @@ describe('paymentErrors', () => {
       expect(mapped.kind).toBe('already-paid');
       expect(mapped.title).toMatch(/already completed/i);
       expect(mapped.message).toMatch(/already been paid/i);
+      expect(mapped.canStartNewPurchase).toBe(false);
+    });
+
+    it.each([
+      ['409 DUPLICATE_ACCOUNT', new ApiError(409, 'Conflict', 'DynamoDB primary exists', { code: DUPLICATE_ACCOUNT_CODE })],
+      ['403 DUPLICATE_ACCOUNT', new ApiError(403, 'Forbidden', 'Secondary profile sub-123 blocked', { code: DUPLICATE_ACCOUNT_CODE })],
+      ['plain DUPLICATE_ACCOUNT', { code: DUPLICATE_ACCOUNT_CODE, message: 'Raw internal detail' }],
+    ])('maps %s to duplicate-account without misclassifying as already-paid or leaking internals', (_label, err) => {
+      const mapped = mapPaymentApiError(err);
+      expect(mapped.kind).toBe('duplicate-account');
+      expect(mapped.title).toBe('Purchase unavailable on this account');
+      expect(mapped.message).toContain(SUPPORT_EMAIL);
+      expect(mapped.message).not.toMatch(/dynamodb|sub-123|raw internal|already been paid/i);
+      expect(mapped.canStartNewPurchase).toBe(false);
+    });
+
+    it('does not treat coded 409 errors outside PURCHASE_LIMIT_REACHED as already-paid', () => {
+      const err = new ApiError(409, 'Conflict', 'Account restricted in region', {
+        code: 'ACCOUNT_RESTRICTED',
+      });
+
+      const mapped = mapPaymentApiError(err);
+      expect(mapped.kind).toBe('unknown');
+      expect(mapped.title).toBe('Unable to complete purchase');
+      expect(mapped.message).not.toMatch(/already been paid/i);
+      expect(mapped.message).toContain(SUPPORT_EMAIL);
+      expect(mapped.canStartNewPurchase).toBe(false);
+    });
+
+    it('does not classify generic 403 without DUPLICATE_ACCOUNT as duplicate-account or purchase restriction', () => {
+      const err = new ApiError(403, 'Forbidden', 'WAF ACL rule blocked caller');
+
+      const mapped = mapPaymentApiError(err);
+      expect(mapped.kind).toBe('unknown');
+      expect(mapped.title).toBe('Unable to complete payment');
+      expect(mapped.message).not.toMatch(/waf acl|duplicate|already been paid|not permitted/i);
       expect(mapped.canStartNewPurchase).toBe(false);
     });
 

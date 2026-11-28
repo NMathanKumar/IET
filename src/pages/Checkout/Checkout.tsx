@@ -9,6 +9,7 @@ import type { PaymentSession } from '@services/enrolment';
 import type { Product } from '@types';
 import {
   PENDING_ENROLMENT_KEY,
+  buildSupportMailtoHref,
   mapPaymentApiError,
   mapStripeLoadError,
   toCheckoutProduct,
@@ -41,6 +42,7 @@ export default function Checkout() {
   const [stripePromise, setStripePromise] = useState<Awaited<ReturnType<typeof loadStripe>> | null>(null);
   const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [paymentReady, setPaymentReady] = useState<boolean>(false);
+  const [activeEnrolmentId, setActiveEnrolmentId] = useState<string | undefined>(undefined);
   const hasInitializedCheckout = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
 
@@ -90,6 +92,7 @@ export default function Checkout() {
 
       hasInitializedCheckout.current = true;
       const resolvedProduct = product ?? toCheckoutProduct();
+      setActiveEnrolmentId(recoveryEnrolmentId);
       setSelectedProduct(resolvedProduct);
       setLoading(true);
       setError(null);
@@ -109,6 +112,7 @@ export default function Checkout() {
 
     // Prevent creating duplicate enrolments or payment sessions if the page is refreshed.
     if (state?.enrolmentId) {
+      setActiveEnrolmentId(state.enrolmentId);
       if (product) {
         setSelectedProduct(product);
       }
@@ -171,6 +175,7 @@ export default function Checkout() {
       }
 
       createdEnrolmentId = enrolment.id;
+      setActiveEnrolmentId(createdEnrolmentId);
       // Record enrolment id so PurchaseReturn can verify it and page refresh avoids duplicate creation.
       sessionStorage.setItem(PENDING_ENROLMENT_KEY, createdEnrolmentId);
       navigate('/checkout', {
@@ -255,12 +260,25 @@ export default function Checkout() {
                     Back to test selection
                   </button>
                 ) : (
-                  <button
-                    onClick={() => navigate('/dashboard', { replace: true })}
-                    className="inline-block px-6 py-2 rounded-lg bg-brand-primary text-white text-[13px] font-black no-underline hover:opacity-90 transition"
-                  >
-                    Go to Dashboard
-                  </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      onClick={() => navigate('/dashboard', { replace: true })}
+                      className="inline-block px-6 py-2 rounded-lg bg-brand-primary text-white text-[13px] font-black no-underline hover:opacity-90 transition"
+                    >
+                      Go to Dashboard
+                    </button>
+                    {error.kind === 'duplicate-account' && (
+                      <a
+                        href={buildSupportMailtoHref(
+                          activeEnrolmentId ??
+                            (location.state as CheckoutLocationState | null)?.enrolmentId
+                        )}
+                        className="text-[13px] font-bold text-brand-primary underline hover:text-brand-primary-hover"
+                      >
+                        Contact support
+                      </a>
+                    )}
+                  </div>
                 )}
               </div>
             </div>

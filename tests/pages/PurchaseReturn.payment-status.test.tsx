@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import PurchaseReturn from '@pages/PurchaseReturn/PurchaseReturn';
@@ -78,6 +78,10 @@ describe('PurchaseReturn payment status handling (MSP-332)', () => {
       publishableKey: 'pk_test_retry',
       status: 'PENDING',
     });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
   });
 
   it('COMPLETED payment shows success immediately without triggering another payment', async () => {
@@ -188,6 +192,49 @@ describe('PurchaseReturn payment status handling (MSP-332)', () => {
     expect(await screen.findByRole('heading', { name: /session expired/i })).toBeInTheDocument();
     expect(screen.queryByText(/jwt secret/i)).not.toBeInTheDocument();
     expect(mockGetEnrolments).toHaveBeenCalledTimes(1);
+  });
+
+  it('continues polling on generic 403 without stopping immediately and confirms payment once polling succeeds', async () => {
+    jest.useFakeTimers();
+    mockGetEnrolments
+      .mockRejectedValueOnce(new ApiError(403, 'Forbidden', 'Temporary edge block sub-999'))
+      .mockResolvedValueOnce([makeEnrolment('COMPLETED', 'IN_PROGRESS')]);
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(mockGetEnrolments).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole('heading', { name: /purchase unavailable/i })).not.toBeInTheDocument();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(2500);
+    });
+
+    expect(await screen.findByText(/payment confirmed/i)).toBeInTheDocument();
+    expect(mockGetEnrolments).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows sanitized duplicate-account error when FAILED payment retry hits DUPLICATE_ACCOUNT', async () => {
+    sessionStorage.setItem(PENDING_ENROLMENT_KEY, 'enrol-123');
+    mockGetEnrolments.mockResolvedValue([makeEnrolment('FAILED', 'IN_PROGRESS')]);
+    mockRetryFailedPayment.mockRejectedValueOnce(
+      new ApiError(403, 'Forbidden', 'Secondary identity check failed', {
+        code: 'DUPLICATE_ACCOUNT',
+      })
+    );
+
+    renderPage();
+
+    expect(await screen.findByRole('heading', { name: /payment failed/i })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /^try again$/i }));
+
+    expect(
+      await screen.findByText(/purchase unavailable on this account/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/you haven't been charged\./i)).not.toBeInTheDocument();
+    expect(sessionStorage.getItem(PENDING_ENROLMENT_KEY)).toBe('enrol-123');
+    expect(mockNavigate).not.toHaveBeenCalledWith('/checkout', expect.anything());
   });
 
   it('handles CONFIRMED enrolment without completed payment as unverified rather than success', async () => {
