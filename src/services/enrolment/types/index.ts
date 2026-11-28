@@ -10,7 +10,13 @@
  */
 
 // Core types from shared (single source of truth)
-export type { EnrolmentStatus, PaymentStatus, ProductStatus, TestWindow } from './shared.types';
+export type {
+  EnrolmentStatus,
+  PaymentStatus,
+  ProductStatus,
+  TestWindow,
+  UserProfileStatus,
+} from './shared.types';
 
 // Test taker types (non-shared)
 export type { TestTakerResponse, GuardianRequest } from './testtaker.types';

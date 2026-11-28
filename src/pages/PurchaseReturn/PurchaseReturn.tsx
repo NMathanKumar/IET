@@ -68,8 +68,13 @@ export default function PurchaseReturn() {
         enrolments = await EnrolmentService.getEnrolments();
       } catch (err) {
         const mapped = mapPaymentApiError(err);
-        // Fail fast on non-transient auth/not-found/validation errors; poll transient network/server errors.
-        if (mapped.kind === 'unauthorized' || mapped.kind === 'not-found' || mapped.kind === 'validation') {
+        // Fail fast on non-transient auth/duplicate-account/not-found/validation errors; poll transient errors.
+        if (
+          mapped.kind === 'unauthorized' ||
+          mapped.kind === 'duplicate-account' ||
+          mapped.kind === 'not-found' ||
+          mapped.kind === 'validation'
+        ) {
           fail(mapped.message, mapped.title);
           return;
         }

@@ -94,6 +94,72 @@ describe('Checkout resilience (MSP-332)', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
   });
 
+  it.each([403, 409])(
+    'displays sanitized duplicate-account error for HTTP %s DUPLICATE_ACCOUNT on createEnrolment without starting Stripe checkout',
+    async (status) => {
+      mockCreateEnrolment.mockRejectedValueOnce(
+        new ApiError(status, 'Blocked', 'Duplicate identityKey hash=abc', {
+          code: 'DUPLICATE_ACCOUNT',
+        })
+      );
+
+      renderCheckout({ product: PRODUCT });
+
+      expect(
+        await screen.findByRole('heading', { name: /purchase unavailable on this account/i })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(/another verified account with the idp english test platform/i)
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/identitykey|hash=abc|already been paid/i)).not.toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /contact support/i })).toHaveAttribute(
+        'href',
+        'mailto:support@idpenglishtest.com'
+      );
+      expect(screen.getByRole('button', { name: /go to dashboard/i })).toBeInTheDocument();
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled();
+    }
+  );
+
+  it('handles 409 DUPLICATE_ACCOUNT during createPaymentSession without misclassifying as already-paid', async () => {
+    mockCreatePaymentSession.mockRejectedValueOnce(
+      new ApiError(409, 'Conflict', 'Secondary account blocked', {
+        code: 'DUPLICATE_ACCOUNT',
+      })
+    );
+
+    renderCheckout({ product: PRODUCT });
+
+    expect(
+      await screen.findByRole('heading', { name: /purchase unavailable on this account/i })
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/already been paid for/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /contact support/i })).toHaveAttribute(
+      'href',
+      expect.stringContaining('mailto:support@idpenglishtest.com')
+    );
+    expect(screen.getByRole('link', { name: /contact support/i })).toHaveAttribute(
+      'href',
+      expect.stringContaining('enrol-123')
+    );
+  });
+
+  it('treats generic 403 without DUPLICATE_ACCOUNT as sanitized fallback error rather than duplicate-account restriction', async () => {
+    mockCreateEnrolment.mockRejectedValueOnce(
+      new ApiError(403, 'Forbidden', 'Policy denied access')
+    );
+
+    renderCheckout({ product: PRODUCT });
+
+    expect(
+      await screen.findByRole('heading', { name: /unable to complete payment$/i })
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/policy denied/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/purchase unavailable/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /contact support/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /go to dashboard/i })).toBeInTheDocument();
+  });
+
   it('displays title and formatted DD/MM/YYYY local date for 409 PURCHASE_LIMIT_REACHED on createEnrolment', async () => {
     const eligibleLocal = new Date(2026, 10, 29, 14, 0, 0); // 29/11/2026 in local timezone
     mockCreateEnrolment.mockRejectedValueOnce(

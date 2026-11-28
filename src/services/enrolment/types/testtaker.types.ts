@@ -9,6 +9,8 @@
  * Authentication: Bearer token (required)
  */
 
+import type { UserProfileStatus } from './shared.types';
+
 /**
  * Gender enumeration values
  * Must match OpenAPI contract exactly
@@ -112,13 +114,24 @@ export interface Preferences {
  * - email, id, sub, agreements, status, etc. (from backend)
  */
 export interface TestTakerResponse {
+  id?: string;
+  sub?: string;
   givenName?: string;
   familyName?: string;
+  email?: string;
   dateOfBirth?: string;
   gender?: Gender;
+  guardianDetails?: Guardian;
+  agreements?: unknown[];
   /** User preferences including hasSeenGuide flag */
   preferences?: Preferences;
-  // Additional fields may be present in response (id, sub, email, agreements, status, etc.)
+  status?: UserProfileStatus | string;
+  deletionRequestedOn?: string;
+  createdOn?: string;
+  modifiedOn?: string;
+  createdBy?: string;
+  modifiedBy?: string;
+  // Additional fields may be present in response
   [key: string]: unknown;
 }
 
@@ -128,6 +141,9 @@ export interface TestTakerResponse {
  */
 export interface ErrorResponse {
   message: string;
+  code?: string;
+  title?: string;
+  nextEligibleAt?: string;
 }
 
 /**

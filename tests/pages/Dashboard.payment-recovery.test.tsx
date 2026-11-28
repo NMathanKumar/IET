@@ -261,6 +261,53 @@ describe('Dashboard payment status & recovery (MSP-332)', () => {
     expect(mockCreateEnrolment).not.toHaveBeenCalled();
   });
 
+  it('FAILED payment retry shows duplicate-account guidance inline for DUPLICATE_ACCOUNT without navigating', async () => {
+    mockGetEnrolments.mockResolvedValue([makeEnrolment('FAILED', 'IN_PROGRESS')]);
+    mockRetryFailedPayment.mockRejectedValueOnce(
+      new ApiError(409, 'Conflict', 'Secondary account prohibited', {
+        code: 'DUPLICATE_ACCOUNT',
+      })
+    );
+
+    renderDashboard();
+
+    await userEvent.click(await screen.findByRole('button', { name: /^try again$/i }));
+
+    expect(
+      await screen.findByText(/purchase unavailable on this account/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/payment already completed/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('checkout-page')).not.toBeInTheDocument();
+    expect(mockCreateEnrolment).not.toHaveBeenCalled();
+  });
+
+  it('FAILED payment retry formats cross-account 409 PURCHASE_LIMIT_REACHED inline', async () => {
+    const eligibleLocal = new Date(2026, 11, 14, 12, 0, 0); // 14/12/2026 local
+    mockGetEnrolments.mockResolvedValue([makeEnrolment('FAILED', 'IN_PROGRESS')]);
+    mockRetryFailedPayment.mockRejectedValueOnce(
+      new ApiError(
+        409,
+        'Conflict',
+        "You've reached the limit of 5 test purchases within 30 days. You can purchase another test from {nextEligibleAt}.",
+        {
+          title: 'Test purchase limit reached',
+          code: 'PURCHASE_LIMIT_REACHED',
+          nextEligibleAt: eligibleLocal.toISOString(),
+        }
+      )
+    );
+
+    renderDashboard();
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: /use a different payment method/i })
+    );
+
+    expect(await screen.findByText(/test purchase limit reached/i)).toBeInTheDocument();
+    expect(screen.getByText(/14\/12\/2026/)).toBeInTheDocument();
+    expect(screen.queryByTestId('checkout-page')).not.toBeInTheDocument();
+  });
+
   it('EXPIRED payment hides stepper, links to /book for a new purchase, and never calls payment recovery', async () => {
     mockGetEnrolments.mockResolvedValue([makeEnrolment('EXPIRED', 'IN_PROGRESS')]);
 

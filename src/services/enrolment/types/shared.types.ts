@@ -30,6 +30,15 @@ export enum PaymentStatus {
 }
 
 /**
+ * User Profile Status Enumeration
+ * Matches UserProfileStatus in OpenAPI specification.
+ */
+export enum UserProfileStatus {
+  ACTIVE = 'ACTIVE',
+  INACTIVE = 'INACTIVE',
+}
+
+/**
  * Product Status Enumeration
  * Lifecycle state of a product.
  */

@@ -207,6 +207,32 @@ describe('PaymentFailureCard', () => {
     expect(mockCreateEnrolment).not.toHaveBeenCalled();
   });
 
+  it.each([403, 409])(
+    'handles HTTP %s DUPLICATE_ACCOUNT error cleanly without navigating, calling createEnrolment, or claiming already-paid',
+    async (status) => {
+      sessionStorage.setItem(PENDING_ENROLMENT_KEY, 'enrol-123');
+      mockRetryFailedPayment.mockRejectedValueOnce(
+        new ApiError(status, 'Blocked', 'Account marked SECONDARY', {
+          code: 'DUPLICATE_ACCOUNT',
+        })
+      );
+
+      renderCard({ embedded: true });
+
+      await userEvent.click(screen.getByRole('button', { name: /^try again$/i }));
+
+      expect(
+        await screen.findByText(/purchase unavailable on this account/i)
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/payment already completed/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/you haven't been charged\./i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/marked secondary/i)).not.toBeInTheDocument();
+      expect(sessionStorage.getItem(PENDING_ENROLMENT_KEY)).toBe('enrol-123');
+      expect(screen.queryByTestId('checkout-route')).not.toBeInTheDocument();
+      expect(mockCreateEnrolment).not.toHaveBeenCalled();
+    }
+  );
+
   it('handles 429 rate-limit API errors safely, hides charge reassurance, and strips raw provider codes', async () => {
     mockRetryFailedPayment.mockRejectedValueOnce(
       new ApiError(429, 'Too Many Requests', 'stripe_rate_limit_exceeded')

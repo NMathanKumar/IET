@@ -3,6 +3,7 @@ import type { Enrolment } from '@services/enrolment';
 import type { Product } from '@types';
 
 export const PURCHASE_LIMIT_REACHED_CODE = 'PURCHASE_LIMIT_REACHED';
+export const DUPLICATE_ACCOUNT_CODE = 'DUPLICATE_ACCOUNT';
 export const PENDING_ENROLMENT_KEY = 'pendingEnrolmentId';
 export const SUPPORT_EMAIL = 'support@idpenglishtest.com';
 
@@ -96,6 +97,7 @@ export function toCheckoutProduct(
 
 export type PaymentErrorKind =
   | 'purchase-limit'
+  | 'duplicate-account'
   | 'already-paid'
   | 'rate-limit'
   | 'unauthorized'
@@ -231,12 +233,29 @@ function extractErrorFields(error: unknown): ExtractedErrorFields {
   return {};
 }
 
+function buildDuplicateAccountError(): PaymentUiError {
+  return {
+    kind: 'duplicate-account',
+    title: 'Purchase unavailable on this account',
+    message: `You already have another verified account with the IDP English Test platform. Please sign in to your primary account to purchase a test, or contact ${SUPPORT_EMAIL} for assistance.`,
+    canStartNewPurchase: false,
+  };
+}
+
 /**
  * Map API and unknown errors during payment/checkout into safe user-facing messages.
- * Preserves structured business errors (such as PURCHASE_LIMIT_REACHED) while sanitizing technical details.
+ * Preserves structured business errors (such as PURCHASE_LIMIT_REACHED and DUPLICATE_ACCOUNT)
+ * while sanitizing technical details.
  */
 export function mapPaymentApiError(error: unknown): PaymentUiError {
   const { status, code, title, nextEligibleAt, rawMessage } = extractErrorFields(error);
+
+  if (
+    code === DUPLICATE_ACCOUNT_CODE &&
+    (status === undefined || status === 403 || status === 409)
+  ) {
+    return buildDuplicateAccountError();
+  }
 
   if (status === 409) {
     if (code === PURCHASE_LIMIT_REACHED_CODE) {
@@ -250,10 +269,19 @@ export function mapPaymentApiError(error: unknown): PaymentUiError {
       };
     }
 
+    if (!code) {
+      return {
+        kind: 'already-paid',
+        title: 'Payment already completed',
+        message: 'This enrolment has already been paid for. Go to your dashboard to view your test.',
+        canStartNewPurchase: false,
+      };
+    }
+
     return {
-      kind: 'already-paid',
-      title: 'Payment already completed',
-      message: 'This enrolment has already been paid for. Go to your dashboard to view your test.',
+      kind: 'unknown',
+      title: 'Unable to complete purchase',
+      message: `We could not complete your purchase right now. Please check your dashboard or contact ${SUPPORT_EMAIL} before trying again.`,
       canStartNewPurchase: false,
     };
   }
