@@ -7,6 +7,7 @@
 
 // Path aliases, kept in line with vite.config.ts and tsconfig.json.
 const ALIASES = [
+  'constants',
   'components',
   'context',
   'hooks',

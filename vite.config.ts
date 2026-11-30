@@ -6,6 +6,8 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
+      '@constants': path.resolve(__dirname, './src/constants'),
+      '@constants/*': path.resolve(__dirname, './src/constants/*'),
       '@components': path.resolve(__dirname, './src/components'),
       '@components/*': path.resolve(__dirname, './src/components/*'),
       '@context': path.resolve(__dirname, './src/context'),

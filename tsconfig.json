@@ -24,6 +24,8 @@
     /* Path aliases */
     "ignoreDeprecations": "5.0",
     "paths": {
+      "@constants": ["./src/constants"],
+      "@constants/*": ["./src/constants/*"],
       "@components": ["./src/components"],
       "@components/*": ["./src/components/*"],
       "@context": ["./src/context"],
