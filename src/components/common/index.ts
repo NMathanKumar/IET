@@ -1,6 +1,7 @@
 export * from './Alert';
 export * from './Button';
 export * from './Card';
+export * from './Combobox';
 export * from './Dropdown';
 export * from './Input';
 export * from './MediaControls';

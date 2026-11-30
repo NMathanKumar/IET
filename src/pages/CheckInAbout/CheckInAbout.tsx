@@ -1,14 +1,15 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import AppIcon from '@components/AppIcon';
+import { Combobox, type ComboboxOption } from '@components/common';
+import { COUNTRIES, COUNTRY_CODES } from '@constants/countries';
+import { LANGUAGES, LANGUAGE_CODES } from '@constants/languages';
 import { EnrolmentService } from '@services';
 import { getCheckInEnrolment } from '@utils/checkIn';
 
-type Option = { label: string; value: string };
-
 // Values follow the API contract: ISO 3166-1 alpha-3 countries, ISO 639 languages,
 // and an integer number of years (the lower bound of each range).
-const COUNTRIES: Option[] = [
+const RESIDENCE_COUNTRIES: ComboboxOption[] = [
   { label: 'Australia', value: 'AUS' },
   { label: 'New Zealand', value: 'NZL' },
   { label: 'Canada', value: 'CAN' },
@@ -16,16 +17,13 @@ const COUNTRIES: Option[] = [
   { label: 'United States', value: 'USA' },
 ];
 
-const fieldOptions: Record<'residence' | 'language' | 'education' | 'resultCountry', Option[]> = {
-  residence: COUNTRIES,
-  language: [
-    { label: 'Mandarin', value: 'zh' },
-    { label: 'English', value: 'en' },
-    { label: 'Spanish', value: 'es' },
-    { label: 'Hindi', value: 'hi' },
-    { label: 'Arabic', value: 'ar' },
-    { label: 'Other', value: 'und' }, // ISO 639-2 "undetermined"
-  ],
+const COUNTRY_OPTIONS: ComboboxOption[] = COUNTRIES.map((country) => ({
+  label: country,
+  value: COUNTRY_CODES[country],
+}));
+
+const fieldOptions: Record<'residence' | 'education', ComboboxOption[]> = {
+  residence: RESIDENCE_COUNTRIES,
   education: [
     { label: 'None', value: '0' },
     { label: 'Less than 1 year', value: '0' },
@@ -34,26 +32,12 @@ const fieldOptions: Record<'residence' | 'language' | 'education' | 'resultCount
     { label: '6–10 years', value: '6' },
     { label: 'More than 10 years', value: '11' },
   ],
-  resultCountry: COUNTRIES,
 };
 
-function SelectField({ id, label, options }: { id: string; label: string; options: Option[] }) {
-  return (
-    <div className="flex flex-col">
-      <label htmlFor={id} className="mb-1.75 text-[11px] font-bold text-slate uppercase tracking-[0.06em]">{label}</label>
-      <select id={id} name={id} defaultValue="" required className="w-full px-3.5 py-3 border-[1.5px] border-border-alt rounded-lg bg-white text-[13px] text-ink font-sans">
-        <option value="" disabled>
-          Select an option
-        </option>
-        {options.map((option) => (
-          <option key={option.label} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
-}
+const LANGUAGE_OPTIONS: ComboboxOption[] = LANGUAGES.map((language) => ({
+  label: language,
+  value: LANGUAGE_CODES[language],
+}));
 
 export default function CheckInAbout() {
   const navigate = useNavigate();
@@ -117,21 +101,29 @@ export default function CheckInAbout() {
 
         <form className="border-[1.5px] border-border-alt rounded-[16px] bg-white shadow-[0_2px_8px_rgba(0,0,0,0.08)] p-7 md:p-7" onSubmit={handleSubmit}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5 gap-y-5 mb-0">
-            <SelectField
+            <Combobox
               id="countryOfResidence"
+              name="countryOfResidence"
               label="Country of residence"
               options={fieldOptions.residence}
             />
-            <SelectField id="firstLanguage" label="First language" options={fieldOptions.language} />
-            <SelectField
+            <Combobox
+              id="firstLanguage"
+              name="firstLanguage"
+              label="First language"
+              options={LANGUAGE_OPTIONS}
+            />
+            <Combobox
               id="englishEducation"
+              name="englishEducation"
               label="Years of education in English"
               options={fieldOptions.education}
             />
-            <SelectField
+            <Combobox
               id="resultCountry"
+              name="resultCountry"
               label="Country where you plan to use your results"
-              options={fieldOptions.resultCountry}
+              options={COUNTRY_OPTIONS}
             />
           </div>
 
