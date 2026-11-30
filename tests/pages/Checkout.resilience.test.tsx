@@ -295,4 +295,87 @@ describe('Checkout resilience (MSP-332)', () => {
     await userEvent.click(screen.getByRole('button', { name: /go to dashboard/i }));
     expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
   });
+
+  it('handles invalid recovery session credentials and Stripe load errors safely', async () => {
+    renderCheckout({
+      product: PRODUCT,
+      enrolmentId: 'enrol-failed',
+      paymentSession: {
+        enrolmentId: 'enrol-failed',
+        checkoutSessionId: 'cs_bad',
+        clientSecret: '',
+        publishableKey: '',
+        status: 'PENDING',
+      },
+      isRecovery: true,
+    });
+
+    expect(
+      await screen.findByRole('heading', { name: /unable to complete payment/i })
+    ).toBeInTheDocument();
+    expect(mockCreateEnrolment).not.toHaveBeenCalled();
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled();
+
+    const { loadStripe } = await import('@stripe/stripe-js');
+    jest.mocked(loadStripe).mockRejectedValueOnce(new Error('Stripe script failed'));
+
+    renderCheckout({
+      enrolmentId: 'enrol-failed-2',
+      paymentSession: {
+        enrolmentId: 'enrol-failed-2',
+        checkoutSessionId: 'cs_retry_err',
+        clientSecret: 'cs_secret_err',
+        publishableKey: 'pk_test_err',
+        status: 'PENDING',
+      },
+      isRecovery: true,
+    });
+
+    expect(
+      await screen.findByRole('heading', { name: /failed to load checkout/i })
+    ).toBeInTheDocument();
+  });
+
+  it('handles null enrolment or null payment session responses and unmounts safely', async () => {
+    mockCreateEnrolment.mockResolvedValueOnce(null);
+    const { unmount } = renderCheckout({ product: PRODUCT });
+    expect(
+      await screen.findByRole('heading', { name: /unable to complete payment/i })
+    ).toBeInTheDocument();
+    unmount();
+
+    mockCreateEnrolment.mockResolvedValueOnce({ id: 'enrol-null-session', status: 'IN_PROGRESS' });
+    mockCreatePaymentSession.mockResolvedValueOnce(null);
+    const run2 = renderCheckout({ product: PRODUCT });
+    expect(
+      await screen.findByRole('heading', { name: /unable to complete payment/i })
+    ).toBeInTheDocument();
+    run2.unmount();
+
+    // Unmount mid-flight during createEnrolment and createPaymentSession rejection
+    let rejectEnrol: ((err: unknown) => void) | undefined;
+    mockCreateEnrolment.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectEnrol = reject;
+        })
+    );
+    const run3 = renderCheckout({ product: PRODUCT });
+    run3.unmount();
+    rejectEnrol?.(new Error('late error'));
+
+    let rejectSession: ((err: unknown) => void) | undefined;
+    mockCreatePaymentSession.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectSession = reject;
+        })
+    );
+    const run4 = renderCheckout({ product: PRODUCT });
+    await waitFor(() => {
+      expect(mockCreatePaymentSession).toHaveBeenCalled();
+    });
+    run4.unmount();
+    rejectSession?.(new Error('late session error'));
+  });
 });

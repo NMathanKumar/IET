@@ -283,4 +283,32 @@ describe('PaymentFailureCard', () => {
       expect(screen.queryByTestId('checkout-route')).not.toBeInTheDocument();
     }
   );
+
+  it('handles missing recovery session credentials safely without navigating', async () => {
+    mockRetryFailedPayment.mockResolvedValueOnce(null);
+
+    renderCard({ embedded: true });
+
+    await userEvent.click(screen.getByRole('button', { name: /^try again$/i }));
+
+    expect(await screen.findByText(/unable to complete payment/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('checkout-route')).not.toBeInTheDocument();
+  });
+
+  it('ignores async completion if unmounted mid-recovery request', async () => {
+    let resolveSession: ((value: typeof RECOVERY_SESSION | null) => void) | undefined;
+    mockRetryFailedPayment.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSession = resolve;
+        })
+    );
+
+    const { unmount } = renderCard({ embedded: true });
+    await userEvent.click(screen.getByRole('button', { name: /^try again$/i }));
+    unmount();
+    resolveSession?.(RECOVERY_SESSION);
+
+    expect(mockCreateEnrolment).not.toHaveBeenCalled();
+  });
 });

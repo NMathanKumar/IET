@@ -1,8 +1,9 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import Dashboard from '@pages/Dashboard/Dashboard';
 import { ApiError } from '@services/apiClient';
+import { hasSeenGuide } from '@utils/onboarding';
 
 const mockGetEnrolments = jest.fn();
 const mockGetTestTaker = jest.fn();
@@ -115,6 +116,7 @@ describe('Dashboard payment status & recovery (MSP-332)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     sessionStorage.clear();
+    jest.mocked(hasSeenGuide).mockResolvedValue(true);
     mockGetTestTaker.mockResolvedValue({ givenName: 'Test' });
     mockResumePendingPayment.mockResolvedValue({
       enrolmentId: 'enrol-1',
@@ -346,5 +348,47 @@ describe('Dashboard payment status & recovery (MSP-332)', () => {
 
     expect(await screen.findByText(/unable to load your dashboard/i)).toBeInTheDocument();
     expect(screen.queryByText(/dynamodb|arn:aws/i)).not.toBeInTheDocument();
+  });
+
+  it('renders the empty-state welcome dashboard when the user has no enrolments', async () => {
+    mockGetEnrolments.mockResolvedValue([]);
+    jest.mocked(hasSeenGuide).mockRejectedValueOnce(new Error('Storage failed'));
+
+    renderDashboard();
+
+    expect(await screen.findByText(/what would you like to do first\?/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /purchase a test/i })).toHaveAttribute('href', '/book');
+    expect(screen.getByRole('link', { name: /start practising/i })).toHaveAttribute(
+      'href',
+      '/practice'
+    );
+  });
+
+  it('ignores duplicate pending resume clicks while a pending request is in flight', async () => {
+    let resolvePending: ((value: unknown) => void) | undefined;
+    mockResumePendingPayment.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve;
+        })
+    );
+    mockGetEnrolments.mockResolvedValue([makeEnrolment('PENDING', 'IN_PROGRESS')]);
+
+    renderDashboard();
+
+    const completeBtn = await screen.findByRole('button', { name: /complete payment/i });
+    fireEvent.click(completeBtn);
+    fireEvent.click(completeBtn);
+
+    expect(mockResumePendingPayment).toHaveBeenCalledTimes(1);
+
+    resolvePending?.({
+      enrolmentId: 'enrol-1',
+      action: 'resume-pending',
+      supported: false,
+      title: 'Unable to resume payment online',
+      message: 'Continuing a pending payment is awaiting backend confirmation.',
+    });
+    expect(await screen.findByText(/unable to resume payment online/i)).toBeInTheDocument();
   });
 });

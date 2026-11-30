@@ -97,6 +97,18 @@ describe('paymentErrors', () => {
       expect(result).not.toContain('{nextEligibleAt}');
       expect(result).toMatch(/5 test purchases within 30 days/i);
     });
+
+    it('handles messages without placeholders and missing raw messages', () => {
+      const target = new Date(2026, 4, 20, 12, 0, 0); // 20/05/2026
+      expect(formatPurchaseLimitMessage('Purchase limit reached.', target.toISOString())).toBe(
+        'Purchase limit reached. You can purchase another test from 20/05/2026.'
+      );
+      expect(formatPurchaseLimitMessage('Purchase limit reached.', undefined)).toBe(
+        'Purchase limit reached.'
+      );
+      expect(formatPurchaseLimitMessage(undefined, target.toISOString())).toMatch(/20\/05\/2026/);
+      expect(formatPurchaseLimitMessage(undefined, undefined)).toMatch(/please try again later/i);
+    });
   });
 
   describe('mapPaymentApiError', () => {
@@ -200,6 +212,39 @@ describe('paymentErrors', () => {
       expect(mapped.message).toMatch(/wait a moment/i);
       expect(mapped.message).not.toMatch(/stripe_rate_limit|card_velocity/i);
       expect(mapped.canStartNewPurchase).toBe(false);
+    });
+
+    it('maps 404, 400/422, plain error objects, and non-object errors cleanly', () => {
+      expect(mapPaymentApiError(new ApiError(404, 'Not Found', 'missing')).kind).toBe('not-found');
+      expect(mapPaymentApiError(new ApiError(400, 'Bad Request', 'invalid')).kind).toBe('validation');
+      expect(mapPaymentApiError(new ApiError(422, 'Unprocessable', 'invalid json')).kind).toBe(
+        'validation'
+      );
+
+      const plainLimitErr = mapPaymentApiError({
+        status: 409,
+        details: {
+          code: PURCHASE_LIMIT_REACHED_CODE,
+          title: 'Limit hit',
+          nextEligibleAt: new Date(2026, 7, 1, 10, 0, 0).toISOString(),
+        },
+        message: 'Limit hit until {nextEligibleAt}.',
+      });
+      expect(plainLimitErr.kind).toBe('purchase-limit');
+      expect(plainLimitErr.title).toBe('Limit hit');
+      expect(plainLimitErr.nextEligibleDateLabel).toBe('01/08/2026');
+
+      const directFieldsErr = mapPaymentApiError({
+        status: 409,
+        code: PURCHASE_LIMIT_REACHED_CODE,
+        title: 'Custom direct title',
+        nextEligibleAt: new Date(2026, 8, 2, 10, 0, 0).toISOString(),
+      });
+      expect(directFieldsErr.kind).toBe('purchase-limit');
+      expect(directFieldsErr.nextEligibleDateLabel).toBe('02/09/2026');
+
+      expect(mapPaymentApiError('primitive error').kind).toBe('unknown');
+      expect(mapPaymentApiError(null).kind).toBe('unknown');
     });
   });
 
