@@ -12,6 +12,15 @@ type Tab = (typeof tabs)[number];
 
 const SUPPORT_EMAIL = 'support@idpenglishtest.com';
 
+const VALIDATION_MESSAGES = {
+  currentRequired: 'Current password is required.',
+  newRequired: 'New password is required.',
+  confirmRequired: 'Please confirm your new password.',
+  policy: 'Password must be at least 12 characters with 1 uppercase, 1 lowercase, and 1 number.',
+  mismatch: 'Passwords do not match.',
+  sameAsCurrent: 'New password must be different from your current password.',
+};
+
 /** Fallback values for initial render if profile data is unavailable */
 const FALLBACK_PROFILE = {
   firstName: '',
@@ -299,25 +308,25 @@ export default function Settings() {
     const errors: Record<string, string> = {};
 
     if (!currentPassword) {
-      errors['current-password'] = 'Current password is required.';
+      errors['current-password'] = VALIDATION_MESSAGES.currentRequired;
     }
     if (!newPassword) {
-      errors['new-password'] = 'New password is required.';
+      errors['new-password'] = VALIDATION_MESSAGES.newRequired;
     }
     if (!confirmPassword) {
-      errors['confirm-password'] = 'Please confirm your new password.';
+      errors['confirm-password'] = VALIDATION_MESSAGES.confirmRequired;
     }
 
     if (newPassword && !isPasswordValid(newPassword)) {
-      errors['new-password'] = 'Password must be at least 12 characters with 1 uppercase, 1 lowercase, and 1 number.';
+      errors['new-password'] = VALIDATION_MESSAGES.policy;
     }
 
     if (newPassword && confirmPassword && newPassword !== confirmPassword) {
-      errors['confirm-password'] = 'Passwords do not match.';
+      errors['confirm-password'] = VALIDATION_MESSAGES.mismatch;
     }
 
     if (currentPassword && newPassword && currentPassword === newPassword) {
-      errors['new-password'] = 'New password must be different from your current password.';
+      errors['new-password'] = VALIDATION_MESSAGES.sameAsCurrent;
     }
 
     setFieldErrors(errors);
