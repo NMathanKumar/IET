@@ -26,6 +26,33 @@ function parseValidDate(isoDateTime?: string): Date | null {
 }
 
 /**
+ * Format a valid Date or ISO date-time string for display (e.g. "1 Nov 2026").
+ * Returns null if the input is missing or invalid so callers never render "Invalid Date".
+ */
+export function formatDisplayDate(value: Date | string | null | undefined): string | null {
+  if (!value) {
+    return null;
+  }
+
+  const date =
+    value instanceof Date
+      ? Number.isNaN(value.getTime())
+        ? null
+        : value
+      : parseValidDate(value);
+
+  if (!date) {
+    return null;
+  }
+
+  return date.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+/**
  * Resolve the last payment attempt date using payment.receivedOn ?? payment.createdOn,
  * falling back to the enrolment timestamp when payment timestamps are absent or invalid.
  */
@@ -41,21 +68,79 @@ export function resolveLastAttemptDate(
 }
 
 /**
- * Resolve the test window close date from backend testWindow.closesOn when available,
- * falling back to 21 days after enrolmentDateTime.
+ * Resolve the authoritative test window close date from backend testWindow.closesOn.
+ * When closesOn is omitted (undefined), falls back deterministically to 21 days after
+ * enrolmentDateTime. Returns null if an explicit closesOn value is invalid or if no
+ * valid enrolmentDateTime is available — never inventing an expiry from the current time.
  */
 export function resolveTestWindowCloseDate(
   testWindowClosesOn: string | undefined,
-  enrolmentDateTime: string,
+  enrolmentDateTime?: string,
   windowDays = DEFAULT_TEST_WINDOW_DAYS
-): Date {
-  const explicitClose = parseValidDate(testWindowClosesOn);
-  if (explicitClose) {
-    return explicitClose;
+): Date | null {
+  if (testWindowClosesOn !== undefined) {
+    return parseValidDate(testWindowClosesOn);
   }
 
-  const enrolmentDate = parseValidDate(enrolmentDateTime) ?? new Date();
+  const enrolmentDate = parseValidDate(enrolmentDateTime);
+  if (!enrolmentDate) {
+    return null;
+  }
+
   return new Date(enrolmentDate.getTime() + windowDays * DAY_MS);
+}
+
+export interface TestWindowStatus {
+  closeDate: Date | null;
+  daysLeft: number;
+  isExpired: boolean;
+  hasInvalidOrMissingExpiry: boolean;
+}
+
+/**
+ * Evaluate the 21-day test validity window using the exact 24-hour ceiling rule.
+ * Clamps remaining days at 0, marks deadline arrival (remainingMs <= 0) as expired,
+ * and flags missing or invalid expiry dates without inventing a fallback date.
+ */
+export function getTestWindowStatus(
+  testWindowClosesOn: string | undefined,
+  enrolmentDateTime?: string,
+  now: Date = new Date()
+): TestWindowStatus {
+  const closeDate = resolveTestWindowCloseDate(testWindowClosesOn, enrolmentDateTime);
+  if (!closeDate) {
+    return {
+      closeDate: null,
+      daysLeft: 0,
+      isExpired: false,
+      hasInvalidOrMissingExpiry: true,
+    };
+  }
+
+  const remainingMs = closeDate.getTime() - now.getTime();
+  if (remainingMs <= 0) {
+    return {
+      closeDate,
+      daysLeft: 0,
+      isExpired: true,
+      hasInvalidOrMissingExpiry: false,
+    };
+  }
+
+  return {
+    closeDate,
+    daysLeft: Math.ceil(remainingMs / DAY_MS),
+    isExpired: false,
+    hasInvalidOrMissingExpiry: false,
+  };
+}
+
+/**
+ * Format a remaining-day count with correct singular/plural wording and non-negative guard.
+ */
+export function formatRemainingDaysLabel(daysLeft: number): string {
+  const safeDays = Math.max(0, daysLeft);
+  return safeDays === 1 ? '1 day left' : `${safeDays} days left`;
 }
 
 /**

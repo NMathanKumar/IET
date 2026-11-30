@@ -394,3 +394,193 @@ describe('Dashboard', () => {
     ).toBeInTheDocument();
   });
 });
+
+
+describe('Dashboard — 21-day test window expiry', () => {
+  const ENROLMENT_START = '2026-11-01T10:00:00.000Z';
+  const CLOSES_ON = '2026-11-22T10:00:00.000Z';
+
+  function makePaidEnrolment(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'enrol-expiry-1',
+      testId: 'enrol-expiry-1',
+      product: { id: 'prod-1', name: 'IDP English Test' },
+      status: 'IN_PROGRESS',
+      payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
+      enrolmentDateTime: ENROLMENT_START,
+      testWindow: {
+        opensOn: ENROLMENT_START,
+        closesOn: CLOSES_ON,
+      },
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers({ advanceTimers: true });
+    jest.clearAllMocks();
+    mocks.mockAuthState = {
+      user: { username: 'test@example.com', given_name: 'Agnes' },
+      isLoading: false,
+    };
+    mocks.mockGetTestTaker.mockResolvedValue({ givenName: 'Agnes', familyName: 'User' });
+    jest.mocked(isCheckInComplete).mockReturnValue(false);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('shows 21 days left for a newly purchased test', async () => {
+    jest.setSystemTime(new Date('2026-11-01T10:00:00.000Z'));
+    mocks.mockGetEnrolments.mockResolvedValue([makePaidEnrolment()]);
+
+    renderPage();
+
+    expect(await screen.findByText(/take it by 22 nov 2026 · 21 days left/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /verify your id/i })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['1 day elapsed', '2026-11-02T10:00:00.000Z', '20 days left'],
+    ['5 days elapsed', '2026-11-06T10:00:00.000Z', '16 days left'],
+    ['10 days elapsed', '2026-11-11T10:00:00.000Z', '11 days left'],
+  ])('shows accurate remaining days after %s', async (_label, nowIso, expectedText) => {
+    jest.setSystemTime(new Date(nowIso));
+    mocks.mockGetEnrolments.mockResolvedValue([makePaidEnrolment()]);
+
+    renderPage();
+
+    expect(await screen.findByText(new RegExp(`take it by 22 nov 2026 · ${expectedText}`, 'i'))).toBeInTheDocument();
+  });
+
+  it('uses singular "1 day left" when approaching expiry and plural "2 days left" before that', async () => {
+    jest.setSystemTime(new Date('2026-11-20T22:00:00.000Z')); // 36h left -> 2 days
+    mocks.mockGetEnrolments.mockResolvedValue([makePaidEnrolment()]);
+
+    const firstRender = renderPage();
+    expect(await screen.findByText(/take it by 22 nov 2026 · 2 days left/i)).toBeInTheDocument();
+    firstRender.unmount();
+
+    jest.setSystemTime(new Date('2026-11-21T22:00:00.000Z')); // 12h left -> 1 day
+    renderPage();
+    expect(await screen.findByText(/take it by 22 nov 2026 · 1 day left/i)).toBeInTheDocument();
+    expect(screen.queryByText(/1 days left/i)).not.toBeInTheDocument();
+  });
+
+  it('marks test expired exactly at the deadline and removes test actions', async () => {
+    jest.setSystemTime(new Date(CLOSES_ON));
+    mocks.mockGetEnrolments.mockResolvedValue([makePaidEnrolment()]);
+
+    renderPage();
+
+    expect(await screen.findByText(/test expired · 22 nov 2026/i)).toBeInTheDocument();
+    expect(screen.getByText(/your 21-day test window has expired/i)).toBeInTheDocument();
+    expect(screen.queryByText(/days left/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /verify your id/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /get computer ready/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /start test/i })).not.toBeInTheDocument();
+  });
+
+  it('shows clear expired status without negative days and hides actions for expired untaken tests (even after check-in)', async () => {
+    jest.setSystemTime(new Date('2026-11-27T10:00:00.000Z')); // 5 days past deadline
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makePaidEnrolment({ status: 'CONFIRMED' }),
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/test expired · 22 nov 2026/i)).toBeInTheDocument();
+    expect(screen.getByText(/your 21-day test window has expired/i)).toBeInTheDocument();
+    expect(screen.getByText(/test window expired/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /start a new purchase/i })).toHaveAttribute('href', '/book');
+
+    expect(screen.queryByText(/-\d+\s*day/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/days left/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /verify your id/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /get computer ready/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /start test/i })).not.toBeInTheDocument();
+  });
+
+  it('does not reset or extend the expiry window when the user logs in again later', async () => {
+    jest.setSystemTime(new Date('2026-11-02T10:00:00.000Z')); // Day 1
+    mocks.mockGetEnrolments.mockResolvedValue([makePaidEnrolment()]);
+
+    const firstLogin = renderPage();
+    expect(await screen.findByText(/take it by 22 nov 2026 · 20 days left/i)).toBeInTheDocument();
+    firstLogin.unmount();
+
+    // User logs in again on Day 10: expiry remains 22 Nov 2026 and countdown decreases to 11 days
+    jest.setSystemTime(new Date('2026-11-11T10:00:00.000Z'));
+    renderPage();
+    expect(await screen.findByText(/take it by 22 nov 2026 · 11 days left/i)).toBeInTheDocument();
+  });
+
+  it('expires deterministically when closesOn is omitted and enrolmentDateTime is past 21 days', async () => {
+    jest.setSystemTime(new Date('2026-11-27T10:00:00.000Z'));
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makePaidEnrolment({ testWindow: undefined }),
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/test expired · 22 nov 2026/i)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /verify your id/i })).not.toBeInTheDocument();
+  });
+
+  it('enters a safe non-active state without inventing a date when both closesOn and enrolmentDateTime are missing', async () => {
+    jest.setSystemTime(new Date('2026-11-10T10:00:00.000Z'));
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makePaidEnrolment({
+        enrolmentDateTime: undefined,
+        testWindow: undefined,
+      }),
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/expiry unavailable/i)).toBeInTheDocument();
+    expect(screen.getByText(/unable to confirm test validity/i)).toBeInTheDocument();
+    expect(screen.queryByText(/invalid date/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/days left/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /verify your id/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /start test/i })).not.toBeInTheDocument();
+  });
+
+  it('enters a safe non-active state without inventing a date when closesOn is invalid', async () => {
+    jest.setSystemTime(new Date('2026-11-05T10:00:00.000Z'));
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makePaidEnrolment({
+        enrolmentDateTime: '2026-11-04T10:00:00.000Z',
+        testWindow: { opensOn: '2026-11-04T10:00:00.000Z', closesOn: 'not-a-valid-date' },
+      }),
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/expiry unavailable/i)).toBeInTheDocument();
+    expect(screen.getByText(/unable to confirm test validity/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /contact support/i })).toHaveAttribute(
+      'href',
+      expect.stringContaining('mailto:support@idpenglishtest.com')
+    );
+    expect(screen.queryByText(/invalid date/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/take it by/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /verify your id/i })).not.toBeInTheDocument();
+  });
+
+  it('keeps COMPLETED enrolments separate from expired untaken tests even after closesOn has passed', async () => {
+    jest.setSystemTime(new Date('2026-12-15T10:00:00.000Z')); // Well past closesOn
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makePaidEnrolment({ status: 'COMPLETED' }),
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/3 of 3 steps done/i)).toBeInTheDocument();
+    expect(screen.getByText(/test completed/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /view results/i })).toHaveAttribute('href', '/results');
+    expect(screen.queryByText(/test expired/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/your 21-day test window has expired/i)).not.toBeInTheDocument();
+  });
+});

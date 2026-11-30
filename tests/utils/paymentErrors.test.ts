@@ -3,8 +3,11 @@ import { EnrolmentStatus, PaymentStatus } from '@services/enrolment/types/shared
 import {
   buildSupportMailtoHref,
   DUPLICATE_ACCOUNT_CODE,
+  formatDisplayDate,
   formatLocalDateDDMMYYYY,
   formatPurchaseLimitMessage,
+  formatRemainingDaysLabel,
+  getTestWindowStatus,
   isPaymentCompleted,
   mapPaymentApiError,
   mapStripeLoadError,
@@ -240,12 +243,87 @@ describe('paymentErrors', () => {
         '2026-11-01T00:00:00.000Z'
       );
 
-      expect(closeDate.toISOString()).toBe('2026-12-10T00:00:00.000Z');
+      expect(closeDate?.toISOString()).toBe('2026-12-10T00:00:00.000Z');
     });
 
     it('falls back to 21 days after enrolmentDateTime when closesOn is omitted', () => {
       const closeDate = resolveTestWindowCloseDate(undefined, '2026-11-01T00:00:00.000Z');
-      expect(closeDate.toISOString()).toBe('2026-11-22T00:00:00.000Z');
+      expect(closeDate?.toISOString()).toBe('2026-11-22T00:00:00.000Z');
+    });
+
+    it('returns null when closesOn is invalid rather than inventing a fallback expiry', () => {
+      expect(resolveTestWindowCloseDate('not-a-date', '2026-11-01T00:00:00.000Z')).toBeNull();
+      expect(resolveTestWindowCloseDate('', '2026-11-01T00:00:00.000Z')).toBeNull();
+    });
+
+    it('returns null when closesOn is omitted and enrolmentDateTime is missing or invalid', () => {
+      expect(resolveTestWindowCloseDate(undefined, undefined)).toBeNull();
+      expect(resolveTestWindowCloseDate(undefined, 'invalid-date')).toBeNull();
+    });
+  });
+
+  describe('getTestWindowStatus & formatRemainingDaysLabel', () => {
+    const enrolmentDate = '2026-11-01T10:00:00.000Z';
+    const closesOn = '2026-11-22T10:00:00.000Z';
+
+    it('computes 21 days left on purchase and decrements deterministically across logins', () => {
+      expect(getTestWindowStatus(closesOn, enrolmentDate, new Date('2026-11-01T10:00:00.000Z'))).toEqual({
+        closeDate: new Date(closesOn),
+        daysLeft: 21,
+        isExpired: false,
+        hasInvalidOrMissingExpiry: false,
+      });
+
+      expect(getTestWindowStatus(closesOn, enrolmentDate, new Date('2026-11-02T10:00:00.000Z')).daysLeft).toBe(20);
+      expect(getTestWindowStatus(closesOn, enrolmentDate, new Date('2026-11-06T10:00:00.000Z')).daysLeft).toBe(16);
+      expect(getTestWindowStatus(closesOn, enrolmentDate, new Date('2026-11-11T10:00:00.000Z')).daysLeft).toBe(11);
+    });
+
+    it('treats exact deadline and past dates as expired with 0 days left (never negative)', () => {
+      expect(getTestWindowStatus(closesOn, enrolmentDate, new Date(closesOn))).toEqual({
+        closeDate: new Date(closesOn),
+        daysLeft: 0,
+        isExpired: true,
+        hasInvalidOrMissingExpiry: false,
+      });
+
+      expect(getTestWindowStatus(closesOn, enrolmentDate, new Date('2026-11-25T10:00:00.000Z'))).toEqual({
+        closeDate: new Date(closesOn),
+        daysLeft: 0,
+        isExpired: true,
+        hasInvalidOrMissingExpiry: false,
+      });
+    });
+
+    it('flags missing or invalid expiry without inventing a date', () => {
+      expect(getTestWindowStatus('invalid-date', enrolmentDate, new Date('2026-11-05T10:00:00.000Z'))).toEqual({
+        closeDate: null,
+        daysLeft: 0,
+        isExpired: false,
+        hasInvalidOrMissingExpiry: true,
+      });
+
+      expect(getTestWindowStatus(undefined, undefined, new Date('2026-11-05T10:00:00.000Z'))).toEqual({
+        closeDate: null,
+        daysLeft: 0,
+        isExpired: false,
+        hasInvalidOrMissingExpiry: true,
+      });
+    });
+
+    it('formats singular/plural remaining days cleanly and clamps negatives', () => {
+      expect(formatRemainingDaysLabel(1)).toBe('1 day left');
+      expect(formatRemainingDaysLabel(2)).toBe('2 days left');
+      expect(formatRemainingDaysLabel(21)).toBe('21 days left');
+      expect(formatRemainingDaysLabel(0)).toBe('0 days left');
+      expect(formatRemainingDaysLabel(-5)).toBe('0 days left');
+    });
+
+    it('formats valid display dates and rejects invalid ones safely', () => {
+      expect(formatDisplayDate('2026-11-01T10:00:00.000Z')).toMatch(/1 Nov 2026/i);
+      expect(formatDisplayDate(new Date('invalid'))).toBeNull();
+      expect(formatDisplayDate('not-a-date')).toBeNull();
+      expect(formatDisplayDate(null)).toBeNull();
     });
   });
 

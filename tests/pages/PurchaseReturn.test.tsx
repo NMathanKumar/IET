@@ -152,6 +152,42 @@ describe('PurchaseReturn Page', () => {
       });
     });
 
+    it('renders safely without inventing a date when closesOn is invalid', async () => {
+      jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
+        {
+          id: 'enrol-123',
+          enrolmentDateTime: '2024-11-23T10:00:00Z',
+          userProfile: { givenName: 'Jane', familyName: 'Doe' },
+          product: {
+            id: 'prod-hst',
+            name: 'HST',
+            fee: { country: 'AUS', currency: 'AUD', basePrice: 89 },
+          },
+          testWindow: {
+            opensOn: '2024-11-23T10:00:00Z',
+            closesOn: 'invalid-date',
+          },
+          payment: {
+            checkoutSessionId: 'cs_test_123',
+            status: 'COMPLETED',
+            amount: 89,
+            currency: 'AUD',
+            provider: 'STRIPE',
+            createdOn: '2025-01-15T09:30:00Z',
+          },
+        },
+      ] as any);
+
+      const { render: renderComponent } = renderPage('cs_test_123');
+      renderComponent();
+
+      await waitFor(() => {
+        expect(screen.getByText(/payment confirmed/i)).toBeInTheDocument();
+      });
+      expect(screen.queryByText(/invalid date/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/take it any time before/i)).not.toBeInTheDocument();
+    });
+
     it('shows "Verify your ID now" button', async () => {
       const { render: renderComponent } = renderPage('cs_test_123');
       renderComponent();
