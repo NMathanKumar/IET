@@ -7,13 +7,16 @@ import { EnrolmentService } from '@services';
 import type { Enrolment } from '@services/enrolment';
 import { PENDING_ENROLMENT_KEY } from '../Checkout/Checkout';
 import { startCheckIn } from '@utils/checkIn';
-import { isPaymentCompleted, mapPaymentApiError } from '@utils/paymentErrors';
+import {
+  formatDisplayDate,
+  isPaymentCompleted,
+  mapPaymentApiError,
+  resolveTestWindowCloseDate,
+} from '@utils/paymentErrors';
 
 // Stripe redirects before its webhook marks the payment COMPLETED, so poll while PENDING.
 const POLL_INTERVAL_MS = 2500;
 const MAX_POLL_ATTEMPTS = 12;
-const TEST_WINDOW_DAYS = 21;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 type ErrorMode = 'pending' | 'expired' | 'generic';
 
@@ -207,15 +210,12 @@ export default function PurchaseReturn() {
 
   // Success state (unchanged from confirmed baseline)
   if (success && enrolment) {
-    // The test window closes 21 days after confirmation; fall back to that if the API omits it.
-    const closesOn = enrolment.testWindow?.closesOn
-      ? new Date(enrolment.testWindow.closesOn)
-      : new Date(new Date(enrolment.enrolmentDateTime).getTime() + TEST_WINDOW_DAYS * DAY_MS);
-    const closesOnLabel = closesOn.toLocaleDateString('en-GB', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-    });
+    // The test window closes 21 days after confirmation; fall back deterministically if omitted.
+    const closesOn = resolveTestWindowCloseDate(
+      enrolment.testWindow?.closesOn,
+      enrolment.enrolmentDateTime
+    );
+    const closesOnLabel = formatDisplayDate(closesOn);
     const fullName = `${enrolment.userProfile.givenName} ${enrolment.userProfile.familyName}`;
 
     const nextSteps = [
@@ -262,7 +262,11 @@ export default function PurchaseReturn() {
             <h1 className="text-2xl font-black text-ink mb-1">You&apos;ve got your IDP English Test</h1>
 
             <p className="text-sm text-slate mb-4">
-              Take it any time before <strong className="text-ink">{closesOnLabel}</strong>.
+              {closesOnLabel ? (
+                <>
+                  Take it any time before <strong className="text-ink">{closesOnLabel}</strong>.{' '}
+                </>
+              ) : null}
               Here&apos;s what happens next.
             </p>
           </div>

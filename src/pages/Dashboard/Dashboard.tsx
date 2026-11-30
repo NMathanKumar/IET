@@ -14,10 +14,13 @@ import { Alert } from '@components/common/Alert';
 import { Button } from '@components/common/Button';
 import PaymentFailureCard from '@components/PaymentFailureCard';
 import {
+  buildSupportMailtoHref,
+  formatDisplayDate,
+  formatRemainingDaysLabel,
+  getTestWindowStatus,
   isPaymentCompleted,
   mapPaymentApiError,
   resolveLastAttemptDate,
-  resolveTestWindowCloseDate,
 } from '@utils/paymentErrors';
 import OnboardingModal from '../Onboarding/Onboarding';
 
@@ -289,15 +292,6 @@ export default function Dashboard() {
             {/* Purchased Tests Section - Stepper-based design */}
             <div className="flex flex-col gap-4 mb-6">
               {enrolments.map((enrolment) => {
-                // Calculate window status and step progress
-                const enrolmentDate = new Date(enrolment.enrolmentDateTime);
-                const windowCloseDate = resolveTestWindowCloseDate(
-                  enrolment.testWindow?.closesOn,
-                  enrolment.enrolmentDateTime
-                );
-                const today = new Date();
-                const daysLeft = Math.ceil((windowCloseDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-
                 // Treat only payment.status === 'COMPLETED' as proof of payment per backend contract.
                 const isPaid = isPaymentCompleted(enrolment);
                 const paymentStatus = enrolment.payment?.status;
@@ -311,7 +305,21 @@ export default function Dashboard() {
                     // Check-in has no backend API yet: CheckInIdentity stores a per-enrolment local flag.
                     isLocalCheckInComplete(enrolment.id));
                 const testCompleted = isPaid && enrolment.status === 'COMPLETED';
-                
+
+                // Resolve 21-day test window without inventing an expiry from login time.
+                const {
+                  closeDate: windowCloseDate,
+                  daysLeft,
+                  isExpired: isWindowExpired,
+                  hasInvalidOrMissingExpiry,
+                } = getTestWindowStatus(enrolment.testWindow?.closesOn, enrolment.enrolmentDateTime);
+
+                // Completed enrolments are kept separate from expired untaken enrolments.
+                const isTestExpired = isPaid && !testCompleted && isWindowExpired;
+                const isExpiryUnavailable = isPaid && !testCompleted && hasInvalidOrMissingExpiry;
+                const isPaidAndActive =
+                  isPaid && !testCompleted && !isWindowExpired && !hasInvalidOrMissingExpiry;
+
                 // Step completion tracking (step 2 has no backend signal, so it follows test completion)
                 const step1Done = isCheckInComplete || testCompleted;
                 const step2Done = testCompleted;
@@ -319,9 +327,6 @@ export default function Dashboard() {
                 const stepsCompleted = [step1Done, step2Done, step3Done].filter(Boolean).length;
                 // First incomplete step is the active one (0 = all done)
                 const activeStep = !step1Done ? 1 : !step2Done ? 2 : !step3Done ? 3 : 0;
-
-                const formatDate = (date: Date) =>
-                  date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 
                 const steps = [
                   {
@@ -357,9 +362,13 @@ export default function Dashboard() {
                 ];
 
                 const recoveryNotice = recoveryNotices[enrolment.id];
-                const lastAttemptDate =
-                  resolveLastAttemptDate(enrolment.payment, enrolment.enrolmentDateTime) ??
-                  enrolmentDate;
+                const purchaseDateLabel = formatDisplayDate(enrolment.enrolmentDateTime);
+                const windowCloseLabel = formatDisplayDate(windowCloseDate);
+                const lastAttemptDate = resolveLastAttemptDate(
+                  enrolment.payment,
+                  enrolment.enrolmentDateTime
+                );
+                const lastAttemptLabel = formatDisplayDate(lastAttemptDate);
                 const unpaidStatusLabel = isPaymentPending
                   ? 'Payment pending'
                   : isPaymentFailed
@@ -367,9 +376,14 @@ export default function Dashboard() {
                     : isPaymentExpired
                       ? 'Payment expired'
                       : 'Payment not confirmed';
+                const paidProgressSummary = isTestExpired
+                  ? 'Test window expired'
+                  : isExpiryUnavailable
+                    ? 'Validity date unavailable'
+                    : `${stepsCompleted} of 3 steps done`;
                 const headerSubtitle = isPaid
-                  ? `Purchased ${formatDate(enrolmentDate)} · ${stepsCompleted} of 3 steps done`
-                  : `Last attempt ${formatDate(lastAttemptDate)} · ${unpaidStatusLabel}`;
+                  ? `${purchaseDateLabel ? `Purchased ${purchaseDateLabel} · ` : ''}${paidProgressSummary}`
+                  : `${lastAttemptLabel ? `Last attempt ${lastAttemptLabel} · ` : ''}${unpaidStatusLabel}`;
 
                 return (
                   <div
@@ -394,11 +408,34 @@ export default function Dashboard() {
                           {headerSubtitle}
                         </p>
                       </div>
-                      {isPaid && (
+                      {isPaidAndActive && windowCloseLabel && (
                         <div className="inline-flex items-center gap-2 bg-surface-warning-light px-3 py-2 rounded-full w-fit shrink-0 text-text-primary">
                           <AppIcon name="clock" size={16} />
                           <span className="text-xs font-semibold leading-4 whitespace-nowrap">
-                            Take it by {formatDate(windowCloseDate)} · {daysLeft} days left
+                            Take it by {windowCloseLabel} · {formatRemainingDaysLabel(daysLeft)}
+                          </span>
+                        </div>
+                      )}
+                      {isTestExpired && windowCloseLabel && (
+                        <div className="inline-flex items-center gap-2 bg-surface-error-light px-3 py-2 rounded-full w-fit shrink-0 text-brand-red">
+                          <AppIcon name="clock" size={16} />
+                          <span className="text-xs font-semibold leading-4 whitespace-nowrap">
+                            Test expired · {windowCloseLabel}
+                          </span>
+                        </div>
+                      )}
+                      {isExpiryUnavailable && (
+                        <div className="inline-flex items-center gap-2 bg-surface-light border border-border-default px-3 py-2 rounded-full w-fit shrink-0 text-text-secondary">
+                          <AppIcon name="clock" size={16} />
+                          <span className="text-xs font-semibold leading-4 whitespace-nowrap">
+                            Expiry unavailable
+                          </span>
+                        </div>
+                      )}
+                      {testCompleted && (
+                        <div className="inline-flex items-center gap-2 bg-surface-success-light px-3 py-2 rounded-full w-fit shrink-0 text-success">
+                          <span className="text-xs font-semibold leading-4 whitespace-nowrap">
+                            Test completed
                           </span>
                         </div>
                       )}
@@ -485,8 +522,48 @@ export default function Dashboard() {
                       </div>
                     )}
 
-                    {/* Steps (only shown when payment.status === 'COMPLETED') */}
-                    {isPaid && (
+                    {/* Paid test whose 21-day validity window has expired */}
+                    {isTestExpired && windowCloseLabel && (
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5 p-4 mt-4 bg-surface-error-light border border-brand-red/30 rounded-md">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-brand-red mb-1">
+                            Your 21-day test window has expired
+                          </p>
+                          <p className="text-xs text-text-secondary mb-0">
+                            This test had to be taken by {windowCloseLabel}. Start a new purchase to book another test.
+                          </p>
+                        </div>
+                        <Link
+                          to="/book"
+                          className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 self-start sm:self-center transition-colors hover:bg-brand-primary-hover"
+                        >
+                          Start a new purchase →
+                        </Link>
+                      </div>
+                    )}
+
+                    {/* Paid test with missing or invalid expiry date (safe non-active state) */}
+                    {isExpiryUnavailable && (
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5 p-4 mt-4 bg-surface-light border border-border-default rounded-md">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-text-primary mb-1">
+                            Unable to confirm test validity
+                          </p>
+                          <p className="text-xs text-text-secondary mb-0">
+                            We could not confirm the expiry date for this test. Please check again shortly or contact support before starting your test.
+                          </p>
+                        </div>
+                        <a
+                          href={buildSupportMailtoHref(enrolment.id)}
+                          className="inline-flex items-center justify-center min-h-11 px-4 py-2 rounded-lg border border-border-default bg-white text-brand-primary text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 self-start sm:self-center hover:border-brand-primary transition-colors"
+                        >
+                          Contact support
+                        </a>
+                      </div>
+                    )}
+
+                    {/* Steps (only shown when payment is completed and window is active or test is completed) */}
+                    {(isPaidAndActive || testCompleted) && (
                       <>
                         <ol className="list-none m-0 p-0 pt-6">
                           {steps.map((step, index) => {

@@ -1,7 +1,11 @@
 import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { getProducts } from '@services/product';
+import { getEnrolments } from '@services/enrolment';
 import type { Product } from '@types';
+import type { Enrolment } from '@services/enrolment';
+import DuplicatePurchaseWarningModal from '@components/DuplicatePurchaseWarningModal/DuplicatePurchaseWarningModal';
+import { getTestWindowStatus, isPaymentCompleted } from '@utils/paymentErrors';
 
 const faqs = [
   { q: 'How long is the test?', a: '~80 minutes, uninterrupted. Four skills: Reading, Listening, Writing, and Speaking in one sitting.' },
@@ -18,11 +22,25 @@ const PRACTICE_FEATURES = [
   'Feel more confident on test day',
 ];
 
+/** Returns true when the enrolment is paid and the test has not yet been taken / window not expired. */
+function isPaidAndUntaken(enrolment: Enrolment): boolean {
+  if (enrolment.status !== 'CONFIRMED') return false;
+  if (!isPaymentCompleted(enrolment)) return false;
+  const { closeDate, isExpired } = getTestWindowStatus(
+    enrolment.testWindow?.closesOn,
+    enrolment.enrolmentDateTime
+  );
+  return closeDate !== null && !isExpired;
+}
+
 export default function PurchaseTest() {
+  const navigate = useNavigate();
   const [openFaq, setOpenFaq] = useState<number | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [existingEnrolment, setExistingEnrolment] = useState<Enrolment | null>(null);
+  const [showDuplicateWarning, setShowDuplicateWarning] = useState(false);
 
   useEffect(() => {
     const fetchProducts = async () => {
@@ -39,6 +57,24 @@ export default function PurchaseTest() {
     };
 
     fetchProducts();
+  }, []);
+
+  // Check for an existing paid, untaken test so we can warn before checkout
+  useEffect(() => {
+    const checkExistingEnrolment = async () => {
+      try {
+        const enrolments = await getEnrolments();
+        const paid = (enrolments ?? []).find(isPaidAndUntaken) ?? null;
+        setExistingEnrolment(paid);
+        if (paid) {
+          setShowDuplicateWarning(true);
+        }
+      } catch {
+        // Non-blocking — if the check fails (e.g. not yet logged in), proceed normally
+      }
+    };
+
+    checkExistingEnrolment();
   }, []);
 
   // Filter only active products
@@ -75,6 +111,15 @@ export default function PurchaseTest() {
 
   return (
     <>
+      {/* Duplicate purchase warning modal */}
+      {existingEnrolment && (
+        <DuplicatePurchaseWarningModal
+          isOpen={showDuplicateWarning}
+          enrolment={existingEnrolment}
+          onGoToTest={() => navigate('/dashboard')}
+          onBuyAnother={() => setShowDuplicateWarning(false)}
+        />
+      )}
       <div className="max-w-[900px] mx-auto pb-12">
         {/* Error State */}
         {error && (

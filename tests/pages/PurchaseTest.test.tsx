@@ -2,10 +2,19 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import PurchaseTest from '@pages/PurchaseTest/PurchaseTest';
 import type { Product } from '@types';
+import type { Enrolment } from '@services/enrolment';
+
+// Mock useNavigate so we can assert navigation calls
+const mockNavigate = jest.fn();
+jest.mock('react-router-dom', () => ({
+  ...jest.requireActual('react-router-dom'),
+  useNavigate: () => mockNavigate,
+}));
 
 // Hoist all mocks
 const mocks = (() => ({
   mockGetProducts: jest.fn(),
+  mockGetEnrolments: jest.fn(),
 }))();
 
 jest.mock('@hooks/useAuth', () => ({
@@ -23,6 +32,12 @@ jest.mock('@layouts/AppShell', () => ({
 jest.mock('@services/product', () => ({
   get getProducts() {
     return mocks.mockGetProducts;
+  },
+}));
+
+jest.mock('@services/enrolment', () => ({
+  get getEnrolments() {
+    return mocks.mockGetEnrolments;
   },
 }));
 
@@ -63,6 +78,8 @@ describe('PurchaseTest', () => {
     ];
 
     mocks.mockGetProducts.mockResolvedValue(mockProducts);
+    // By default no existing enrolments (non-blocking)
+    mocks.mockGetEnrolments.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -236,5 +253,269 @@ describe('PurchaseTest', () => {
       },
       { timeout: 3000 }
     );
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Duplicate purchase warning modal — MSP-2860
+// ---------------------------------------------------------------------------
+
+/** Builds a minimal Enrolment fixture. Override individual fields per test. */
+function makeEnrolment(overrides: Partial<Enrolment> = {}): Enrolment {
+  const future = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
+  return {
+    id: 'enrolment-1',
+    userProfileId: 'profile-1',
+    userProfile: {
+      id: 'profile-1',
+      sub: 'cognito-sub',
+      givenName: 'Test',
+      familyName: 'User',
+      email: 'test@example.com',
+      dateOfBirth: '1990-01-01',
+    },
+    product: {
+      id: 'product-1',
+      name: 'IDP English Test',
+      fee: { country: 'AUS', currency: 'AUD', basePrice: 89 },
+    },
+    status: 'CONFIRMED',
+    enrolmentDateTime: '2026-11-01T10:00:00.000Z',
+    createdOn: '2026-11-01T10:00:00.000Z',
+    modifiedOn: '2026-11-01T10:00:00.000Z',
+    createdBy: 'system',
+    modifiedBy: 'system',
+    payment: {
+      provider: 'STRIPE',
+      status: 'COMPLETED',
+      amount: 89,
+      currency: 'AUD',
+    },
+    testWindow: {
+      opensOn: '2026-11-01T10:00:00.000Z',
+      closesOn: future,
+    },
+    ...overrides,
+  } as Enrolment;
+}
+
+describe('PurchaseTest — duplicate purchase warning', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+
+    const mockProducts: Product[] = [
+      {
+        id: 'product-1',
+        name: 'IDP English Test',
+        description: 'Full IDP English Test',
+        status: 'ACTIVE',
+        fees: [{ country: 'AUS', currency: 'AUD', basePrice: 89 }],
+      },
+    ];
+    mocks.mockGetProducts.mockResolvedValue(mockProducts);
+    mocks.mockGetEnrolments.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('shows the warning modal when a CONFIRMED + COMPLETED enrolment with a future window exists', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([makeEnrolment()]);
+
+    render(
+      <MemoryRouter initialEntries={['/purchase']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('dialog')).toBeInTheDocument();
+        expect(screen.getByText(/you already have an active test/i)).toBeInTheDocument();
+      },
+      { timeout: 3000 }
+    );
+  });
+
+  it('shows the purchase date in the modal', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({ enrolmentDateTime: '2026-11-01T10:00:00.000Z' }),
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/purchase']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    await waitFor(
+      () => {
+        // en-GB formatted: "1 Nov 2026"
+        expect(screen.getByRole('dialog')).toBeInTheDocument();
+        expect(screen.getByText(/1 nov 2026/i)).toBeInTheDocument();
+      },
+      { timeout: 3000 }
+    );
+  });
+
+  it('shows the expiry date (testWindow.closesOn) in the modal', async () => {
+    // Use a date clearly in the future so the window is not expired
+    const closesOn = '2027-06-15T10:00:00.000Z';
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({ testWindow: { opensOn: '2026-11-01T10:00:00.000Z', closesOn } }),
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/purchase']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    await waitFor(
+      () => {
+        expect(screen.getByText(/15 jun 2027/i)).toBeInTheDocument();
+      },
+      { timeout: 3000 }
+    );
+  });
+
+  it('does NOT show the modal for a COMPLETED enrolment (test taken)', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([makeEnrolment({ status: 'COMPLETED' })]);
+
+    render(
+      <MemoryRouter initialEntries={['/purchase']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    // Wait for async effects to settle
+    await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('does NOT show the modal for an IN_PROGRESS enrolment (payment pending)', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([makeEnrolment({ status: 'IN_PROGRESS' })]);
+
+    render(
+      <MemoryRouter initialEntries={['/purchase']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('does NOT show the modal when the test window has expired', async () => {
+    const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({ testWindow: { opensOn: '2026-10-01T00:00:00.000Z', closesOn: past } }),
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/purchase']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('does NOT show the modal when payment status is FAILED', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({ payment: { provider: 'STRIPE', status: 'FAILED', amount: 89, currency: 'AUD' } }),
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/purchase']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('"Go to my test" button navigates to /dashboard', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([makeEnrolment()]);
+
+    render(
+      <MemoryRouter initialEntries={['/purchase']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument(), { timeout: 3000 });
+
+    // The modal body renders a "Go to my test" Button; the × close button uses the default label.
+    // Pick the button that is a descendant of the dialog's content (not the × icon button).
+    const goButtons = screen.getAllByRole('button', { name: /go to my test/i });
+    // The body button is the last one (× is in the header, rendered first in DOM).
+    fireEvent.click(goButtons[goButtons.length - 1]);
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard');
+  });
+
+  it('"Buy another test" button closes the modal and allows the checkout link', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([makeEnrolment()]);
+
+    render(
+      <MemoryRouter initialEntries={['/purchase']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument(), { timeout: 3000 });
+
+    fireEvent.click(screen.getByRole('button', { name: /buy another test/i }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // Checkout link should still be present
+    expect(screen.getByRole('link', { name: /purchase test/i })).toHaveAttribute('href', '/checkout');
+  });
+
+  it('renders the page normally when getEnrolments throws (graceful fallback)', async () => {
+    mocks.mockGetEnrolments.mockRejectedValue(new Error('Network error'));
+
+    render(
+      <MemoryRouter initialEntries={['/purchase']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    // Modal must NOT appear
+    await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Page content still renders
+    await waitFor(
+      () => expect(screen.getByRole('link', { name: /purchase test/i })).toBeInTheDocument(),
+      { timeout: 3000 }
+    );
+  });
+
+  it('does NOT show the modal when closesOn is invalid or both closesOn and enrolmentDateTime are missing', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({
+        testWindow: { opensOn: '2026-11-01T10:00:00.000Z', closesOn: 'invalid-date' },
+      }),
+      makeEnrolment({
+        id: 'enrolment-2',
+        enrolmentDateTime: undefined as unknown as string,
+        testWindow: undefined,
+      }),
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/purchase']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
