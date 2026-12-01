@@ -1,5 +1,6 @@
 
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import Dashboard from '@pages/Dashboard/Dashboard';
 import { isCheckInComplete } from '@utils/checkIn';
@@ -582,5 +583,286 @@ describe('Dashboard — 21-day test window expiry', () => {
     expect(screen.getByRole('link', { name: /view results/i })).toHaveAttribute('href', '/results');
     expect(screen.queryByText(/test expired/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/your 21-day test window has expired/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('Dashboard — multiple active tests', () => {
+  const NOW = '2026-11-30T10:00:00.000Z';
+
+  function makeActiveEnrolment(
+    id: string,
+    enrolmentDateTime: string,
+    closesOn: string,
+    overrides: Record<string, unknown> = {}
+  ) {
+    return {
+      id,
+      product: { id: 'prod-1', name: 'HST' },
+      status: 'IN_PROGRESS',
+      payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
+      enrolmentDateTime,
+      testWindow: { opensOn: enrolmentDateTime, closesOn },
+      ...overrides,
+    };
+  }
+
+  // API order is newest first; the dashboard must reorder by deadline
+  const laterTest = makeActiveEnrolment(
+    'enrol-later',
+    '2026-11-30T09:00:00.000Z',
+    '2026-12-21T09:00:00.000Z'
+  );
+  const soonerTest = makeActiveEnrolment(
+    'enrol-sooner',
+    '2026-11-27T09:00:00.000Z',
+    '2026-12-18T09:00:00.000Z'
+  );
+
+  beforeEach(() => {
+    jest.useFakeTimers({ advanceTimers: true });
+    jest.setSystemTime(new Date(NOW));
+    jest.clearAllMocks();
+    mocks.mockAuthState = {
+      user: { username: 'test@example.com', given_name: 'Mauricio' },
+      isLoading: false,
+    };
+    mocks.mockGetTestTaker.mockResolvedValue({ givenName: 'Mauricio', familyName: 'User' });
+    jest.mocked(isCheckInComplete).mockReturnValue(false);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('shows the info banner, expands the soonest test and shows the others as compact cards', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([laterTest, soonerTest]);
+
+    renderPage();
+
+    expect(await screen.findByText(/you have 2 tests\./i)).toBeInTheDocument();
+    expect(screen.getByText(/so your second test only needs step 3/i)).toBeInTheDocument();
+    expect(screen.getByText(/next up · expires first/i)).toBeInTheDocument();
+
+    // Only one full tracker is shown
+    expect(screen.getAllByRole('link', { name: /verify your id/i })).toHaveLength(1);
+    expect(screen.getByText(/take it by 18 dec 2026 · 18 days left/i)).toBeInTheDocument();
+
+    expect(screen.getByRole('heading', { name: /your other test$/i })).toBeInTheDocument();
+    expect(screen.getByText(/after your first test/i)).toBeInTheDocument();
+    expect(screen.getByText(/purchased 30 nov 2026 · take it by/i)).toBeInTheDocument();
+    expect(screen.getByText('21 Dec 2026')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /view steps/i })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+
+    // The soonest test comes first in the page
+    const headline = screen.getByText(/next up · expires first/i);
+    const compactBadge = screen.getByText(/after your first test/i);
+    expect(
+      headline.compareDocumentPosition(compactBadge) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
+  it('shows the product name from the enrolment on every card', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([laterTest, soonerTest]);
+
+    renderPage();
+
+    expect(await screen.findAllByText('HST')).toHaveLength(2);
+    expect(screen.queryByText('IDP English Test')).not.toBeInTheDocument();
+  });
+
+  it('falls back to "IDP English Test" when the enrolment has no product name', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      { ...laterTest, product: { id: 'prod-1' } },
+      soonerTest,
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText('IDP English Test')).toBeInTheDocument();
+    expect(screen.getByText('HST')).toBeInTheDocument();
+  });
+
+  it('expands and collapses the steps of a compact card with "View steps"', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    mocks.mockGetEnrolments.mockResolvedValue([laterTest, soonerTest]);
+
+    renderPage();
+
+    const toggle = await screen.findByRole('button', { name: /view steps/i });
+    await user.click(toggle);
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle).toHaveTextContent(/hide steps/i);
+    const tracker = document.getElementById('test-steps-enrol-later') as HTMLElement;
+    expect(within(tracker).getByRole('link', { name: /verify your id/i })).toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(document.getElementById('test-steps-enrol-later')).toBeNull();
+  });
+
+  it('shows ID verified on every active test once the account ID is verified', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      laterTest,
+      { ...soonerTest, status: 'CONFIRMED' },
+    ]);
+
+    renderPage();
+
+    expect(
+      await screen.findByText(/id verified · only step 3 left once your computer is ready/i)
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /get computer ready/i })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /verify your id/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/unlocks after step 2/i)).toBeInTheDocument();
+  });
+
+  it('does not show the info banner or compact cards with only one active test', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      soonerTest,
+      makeActiveEnrolment('enrol-done', '2026-11-01T09:00:00.000Z', '2026-11-22T09:00:00.000Z', {
+        status: 'COMPLETED',
+      }),
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/take it by 18 dec 2026/i)).toBeInTheDocument();
+    expect(screen.queryByText(/you have \d+ tests/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/next up · expires first/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /view steps/i })).not.toBeInTheDocument();
+  });
+
+  it('places taken, expired and unpaid tests below the active tests', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeActiveEnrolment('enrol-expired', '2026-10-01T09:00:00.000Z', '2026-10-22T09:00:00.000Z'),
+      makeActiveEnrolment('enrol-pending', '2026-11-29T09:00:00.000Z', '2026-12-20T09:00:00.000Z', {
+        payment: { provider: 'STRIPE', status: 'PENDING', amount: 89, currency: 'AUD' },
+      }),
+      laterTest,
+      soonerTest,
+    ]);
+
+    renderPage();
+
+    const nextUp = await screen.findByText(/next up · expires first/i);
+    const expired = screen.getByText(/your 21-day test window has expired/i);
+    const pending = screen.getByText(/complete payment to activate your test/i);
+    const compact = screen.getByText(/after your first test/i);
+
+    for (const below of [expired, pending]) {
+      expect(nextUp.compareDocumentPosition(below) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(compact.compareDocumentPosition(below) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    // Unpaid and expired tests are not counted as active
+    expect(screen.getByText(/you have 2 tests\./i)).toBeInTheDocument();
+  });
+});
+
+describe('Dashboard — expiry warning', () => {
+  const NOW = '2026-11-30T10:00:00.000Z';
+
+  function makePaid(id: string, enrolmentDateTime: string, closesOn: string, status = 'IN_PROGRESS') {
+    return {
+      id,
+      product: { id: 'prod-1', name: 'HST' },
+      status,
+      payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
+      enrolmentDateTime,
+      testWindow: { opensOn: enrolmentDateTime, closesOn },
+    };
+  }
+
+  // 3 days left (2 days 23 hours, rounded up)
+  const expiringTest = makePaid('enrol-soon', '2026-11-12T09:00:00.000Z', '2026-12-03T09:00:00.000Z');
+  const otherTest = makePaid('enrol-other', '2026-11-30T09:00:00.000Z', '2026-12-21T09:00:00.000Z');
+
+  const scrollIntoView = jest.fn();
+
+  beforeEach(() => {
+    jest.useFakeTimers({ advanceTimers: true });
+    jest.setSystemTime(new Date(NOW));
+    jest.clearAllMocks();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    mocks.mockAuthState = {
+      user: { username: 'test@example.com', given_name: 'Mauricio' },
+      isLoading: false,
+    };
+    mocks.mockGetTestTaker.mockResolvedValue({ givenName: 'Mauricio', familyName: 'User' });
+    jest.mocked(isCheckInComplete).mockReturnValue(false);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('warns about the soonest-expiring test and names the other test date', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([otherTest, expiringTest]);
+
+    renderPage();
+
+    expect(await screen.findByText('Your test from 12 Nov expires in 3 days.')).toBeInTheDocument();
+    expect(
+      screen.getByText(/take it by 3 dec 2026 or it can't be used\. your other test stays available until 21 dec\./i)
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /go to this test/i })).toHaveLength(1);
+  });
+
+  it('shows the warning at 7 days left without the other-test line when there is one active test', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makePaid('enrol-7', '2026-11-16T10:00:00.000Z', '2026-12-07T10:00:00.000Z'),
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText('Your test from 16 Nov expires in 7 days.')).toBeInTheDocument();
+    expect(screen.queryByText(/your other test stays available/i)).not.toBeInTheDocument();
+  });
+
+  it('does not show the warning with more than 7 days left', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makePaid('enrol-8', '2026-11-17T10:00:00.000Z', '2026-12-08T10:00:00.000Z'),
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/take it by 8 dec 2026 · 8 days left/i)).toBeInTheDocument();
+    expect(screen.queryByText(/expires in/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /go to this test/i })).not.toBeInTheDocument();
+  });
+
+  it('does not show the warning for taken or expired tests', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makePaid('enrol-taken', '2026-11-12T09:00:00.000Z', '2026-12-03T09:00:00.000Z', 'COMPLETED'),
+      makePaid('enrol-expired', '2026-11-01T09:00:00.000Z', '2026-11-22T09:00:00.000Z'),
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/test completed/i)).toBeInTheDocument();
+    expect(screen.queryByText(/expires in/i)).not.toBeInTheDocument();
+  });
+
+  it('"Go to this test" scrolls to, focuses and highlights the test card', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    mocks.mockGetEnrolments.mockResolvedValue([otherTest, expiringTest]);
+
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: /go to this test/i }));
+
+    const card = document.getElementById('test-card-enrol-soon') as HTMLElement;
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView.mock.instances[0]).toBe(card);
+    expect(card).toHaveFocus();
+    expect(card).toHaveAttribute('data-highlighted', 'true');
+
+    act(() => {
+      jest.advanceTimersByTime(3000);
+    });
+    expect(card).not.toHaveAttribute('data-highlighted');
   });
 });

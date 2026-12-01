@@ -1,6 +1,6 @@
 ﻿import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '@hooks/useAuth';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { hasSeenGuide, markGuideSeen } from '@utils/onboarding';
 import { isCheckInComplete as isLocalCheckInComplete, startCheckIn } from '@utils/checkIn';
 import { EnrolmentService } from '@services';
@@ -24,6 +24,62 @@ import {
 } from '@utils/paymentErrors';
 import OnboardingModal from '../Onboarding/Onboarding';
 
+// Cards show product.name from the enrolment snapshot (GET /test-takers/v1/me/enrolments);
+// this is the fallback when the API sends no name.
+const TEST_DISPLAY_NAME = 'IDP English Test';
+
+const QUEUE_ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth'];
+
+// Expiry warning: shown for the soonest-expiring active test from 7 days left (and still at 3 days left)
+const EXPIRY_WARNING_DAYS = 7;
+const HIGHLIGHT_DURATION_MS = 2500;
+
+const getTestCardId = (enrolmentId: string) => `test-card-${enrolmentId}`;
+
+/** Day and month only, e.g. "27 Nov", for dates inside a sentence. */
+function formatDayMonth(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+interface DashboardStep {
+  number: number;
+  title: string;
+  description: string;
+  done: boolean;
+  doneLabel: string;
+  lockedHint: string;
+  action: { to: string; label: string };
+}
+
+/** The deadline-ordered active tests: paid, not taken, test window open. */
+function getActiveEnrolmentsByDeadline(enrolments: Enrolment[]): Enrolment[] {
+  return enrolments
+    .map((enrolment) => ({
+      enrolment,
+      window: getTestWindowStatus(enrolment.testWindow?.closesOn, enrolment.enrolmentDateTime),
+    }))
+    .filter(
+      ({ enrolment, window }) =>
+        isPaymentCompleted(enrolment) &&
+        enrolment.status !== 'COMPLETED' &&
+        !window.isExpired &&
+        !window.hasInvalidOrMissingExpiry
+    )
+    .sort((a, b) => {
+      const byDeadline =
+        (a.window.closeDate?.getTime() ?? 0) - (b.window.closeDate?.getTime() ?? 0);
+      if (byDeadline !== 0) return byDeadline;
+      return (
+        (Date.parse(a.enrolment.enrolmentDateTime) || 0) -
+        (Date.parse(b.enrolment.enrolmentDateTime) || 0)
+      );
+    })
+    .map(({ enrolment }) => enrolment);
+}
+
 export default function Dashboard() {
   const { user, isLoading } = useAuth();
   const navigate = useNavigate();
@@ -39,6 +95,53 @@ export default function Dashboard() {
     Record<string, DeferredPaymentRecoveryResult>
   >({});
   const [activeRecoveryId, setActiveRecoveryId] = useState<string | null>(null);
+  // Secondary active tests whose steps the user expanded with "View steps"
+  const [expandedTestIds, setExpandedTestIds] = useState<string[]>([]);
+
+  // Card highlighted after "Go to this test" in the expiry warning
+  const [highlightedTestId, setHighlightedTestId] = useState<string | null>(null);
+  const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
+    },
+    []
+  );
+
+  const goToTestCard = (enrolmentId: string) => {
+    const card = document.getElementById(getTestCardId(enrolmentId));
+    card?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    card?.focus({ preventScroll: true });
+
+    setHighlightedTestId(enrolmentId);
+    if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
+    highlightTimeoutRef.current = setTimeout(
+      () => setHighlightedTestId(null),
+      HIGHLIGHT_DURATION_MS
+    );
+  };
+
+  const toggleTestSteps = (enrolmentId: string) => {
+    setExpandedTestIds((prev) =>
+      prev.includes(enrolmentId) ? prev.filter((id) => id !== enrolmentId) : [...prev, enrolmentId]
+    );
+  };
+
+  const refetchEnrolments = async () => {
+    setEnrolmentsLoading(true);
+    _setEnrolmentsError(null);
+
+    try {
+      const data = await EnrolmentService.getEnrolments();
+      setEnrolments(data || []);
+    } catch (error) {
+      _setEnrolmentsError(mapPaymentApiError(error).message);
+      setEnrolments([]);
+    } finally {
+      setEnrolmentsLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!isLoading && !user) {
@@ -168,6 +271,148 @@ export default function Dashboard() {
   // Determine if user is new (no enrolments)
   const isNewUser = enrolments.length === 0;
 
+  // Active tests first, soonest deadline first; taken, expired and payment-state cards keep the API order below.
+  const activeEnrolments = getActiveEnrolmentsByDeadline(enrolments);
+  const activeEnrolmentIds = activeEnrolments.map((enrolment) => enrolment.id);
+  const orderedEnrolments = [
+    ...activeEnrolments,
+    ...enrolments.filter((enrolment) => !activeEnrolmentIds.includes(enrolment.id)),
+  ];
+  const activeTestCount = activeEnrolments.length;
+  const otherActiveCount = activeTestCount - 1;
+
+  // The ID check counts for every test of the account. There is no account-level API field yet,
+  // so this reuses the existing per-enrolment signals (CONFIRMED status or the check-in flag).
+  // TODO: read the account's identity verification status from the API once it exists.
+  const isAccountIdVerified = enrolments.some(
+    (enrolment) =>
+      isPaymentCompleted(enrolment) &&
+      (enrolment.status === 'CONFIRMED' || isLocalCheckInComplete(enrolment.id))
+  );
+
+  // Expiry warning for the soonest-expiring active test only (taken, expired and unpaid tests are never active).
+  // Uses enrolmentDateTime and testWindow.closesOn from GET /test-takers/v1/me/enrolments.
+  // TODO: hide for tests in progress or awaiting results once the API has those states.
+  const warningEnrolment = activeEnrolments[0];
+  const warningWindow = warningEnrolment
+    ? getTestWindowStatus(warningEnrolment.testWindow?.closesOn, warningEnrolment.enrolmentDateTime)
+    : null;
+  const showExpiryWarning =
+    !!warningEnrolment &&
+    !!warningWindow?.closeDate &&
+    warningWindow.daysLeft > 0 &&
+    warningWindow.daysLeft <= EXPIRY_WARNING_DAYS;
+  const nextActiveEnrolment = activeEnrolments[1];
+  const otherTestCloseLabel = nextActiveEnrolment
+    ? formatDayMonth(
+        getTestWindowStatus(
+          nextActiveEnrolment.testWindow?.closesOn,
+          nextActiveEnrolment.enrolmentDateTime
+        ).closeDate
+      )
+    : null;
+
+  const renderStepTracker = (
+    enrolmentId: string,
+    steps: DashboardStep[],
+    activeStep: number,
+    trackerId?: string
+  ) => (
+    <div id={trackerId}>
+      <ol className="list-none m-0 p-0 pt-6">
+        {steps.map((step, index) => {
+          const isActive = activeStep === step.number;
+          const isLast = index === steps.length - 1;
+          const badgeClass = step.done
+            ? 'bg-surface-success-light border-success text-success'
+            : isActive
+              ? 'bg-brand-primary border-brand-primary text-white'
+              : 'bg-white border-border-default text-text-secondary';
+
+          return (
+            <li
+              key={step.number}
+              className={`relative flex items-start gap-4 ${isLast ? '' : 'pb-7'}`}
+            >
+              <span
+                className={`flex items-center justify-center size-9 shrink-0 rounded-full border text-sm font-semibold leading-5 ${badgeClass}`}
+              >
+                {step.done ? (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-label="Completed">
+                    <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
+                  </svg>
+                ) : (
+                  step.number
+                )}
+              </span>
+
+              {/* Connector line to next step */}
+              {!isLast && (
+                <span
+                  className="absolute left-4.5 top-10 bottom-1 w-px bg-border-subtle"
+                  aria-hidden="true"
+                />
+              )}
+
+              <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-5">
+                <div className="flex-1 min-w-0">
+                  <h3 className="text-base font-bold text-text-primary leading-6">
+                    {step.title}
+                  </h3>
+                  <p className="text-sm text-text-secondary leading-relaxed pt-1">
+                    {step.description}
+                  </p>
+                </div>
+
+                {isActive && (
+                  <Link
+                    to={step.action.to}
+                    onClick={step.number === 1 ? () => startCheckIn(enrolmentId) : undefined}
+                    className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 transition-colors hover:bg-brand-primary-hover"
+                  >
+                    {step.action.label}
+                  </Link>
+                )}
+                {step.done && step.doneLabel && (
+                  <span className="inline-flex items-center gap-1 text-sm font-semibold text-success leading-5 whitespace-nowrap shrink-0">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
+                    </svg>
+                    {step.doneLabel}
+                  </span>
+                )}
+                {!isActive && !step.done && step.lockedHint && (
+                  <span className="text-sm text-text-secondary leading-5 whitespace-nowrap shrink-0">
+                    {step.lockedHint}
+                  </span>
+                )}
+                {step.number === 3 && step.done && (
+                  <Link
+                    to="/results"
+                    className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 transition-colors hover:bg-brand-primary-hover"
+                  >
+                    View results →
+                  </Link>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+
+      {/* Footer links */}
+      <div className="flex items-center gap-2 pt-6 text-sm">
+        <a href="#" className="inline-flex items-center min-h-11 font-semibold text-brand-primary-active underline">
+          What to expect on test day
+        </a>
+        <span className="text-text-primary">·</span>
+        <a href="#" className="inline-flex items-center min-h-11 font-semibold text-brand-primary-active underline">
+          Get help
+        </a>
+      </div>
+    </div>
+  );
+
   // Get first name for greeting (profile takes precedence)
   const firstName = 
     profile?.givenName || 
@@ -200,7 +445,7 @@ export default function Dashboard() {
                     {_enrolmentsError}
                   </p>
                   <button
-                    onClick={() => window.location.reload()}
+                    onClick={() => refetchEnrolments()}
                     className="inline-block px-6 py-2 rounded-lg bg-brand-red text-white text-[13px] font-black no-underline hover:bg-brand-red-hover transition"
                   >
                     Try again
@@ -289,9 +534,47 @@ export default function Dashboard() {
               </p>
             </div>
 
+            {/* Expiry warning (soonest-expiring active test, 7 days or fewer left) */}
+            {showExpiryWarning && warningEnrolment && warningWindow && (
+              <Alert variant="warning" closeable={false} className="mb-4">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5">
+                  <p className="m-0 flex-1 min-w-0">
+                    <strong>
+                      Your test from {formatDayMonth(warningEnrolment.enrolmentDateTime)} expires in{' '}
+                      {warningWindow.daysLeft === 1 ? '1 day' : `${warningWindow.daysLeft} days`}.
+                    </strong>{' '}
+                    Take it by {formatDisplayDate(warningWindow.closeDate)} or it can&apos;t be used.
+                    {otherTestCloseLabel &&
+                      ` Your other test stays available until ${otherTestCloseLabel}.`}
+                  </p>
+                  <Button
+                    variant="primary"
+                    size="medium"
+                    className="shrink-0 whitespace-nowrap self-start sm:self-center"
+                    onClick={() => goToTestCard(warningEnrolment.id)}
+                  >
+                    Go to this test
+                  </Button>
+                </div>
+              </Alert>
+            )}
+
+            {/* Multi-test info banner (2 or more active tests) */}
+            {activeTestCount >= 2 && (
+              <Alert variant="info" closeable={false} className="mb-4">
+                <p className="m-0">
+                  <strong>You have {activeTestCount} tests.</strong> Start with the one that
+                  expires first. Your ID check and computer setup count for both, so your second
+                  test only needs step 3.
+                </p>
+              </Alert>
+            )}
+
             {/* Purchased Tests Section - Stepper-based design */}
             <div className="flex flex-col gap-4 mb-6">
-              {enrolments.map((enrolment) => {
+              {orderedEnrolments.map((enrolment) => {
+                // Position among active tests: 0 = next up (expanded), 1+ = compact cards, -1 = not active
+                const activeIndex = activeEnrolmentIds.indexOf(enrolment.id);
                 // Treat only payment.status === 'COMPLETED' as proof of payment per backend contract.
                 const isPaid = isPaymentCompleted(enrolment);
                 const paymentStatus = enrolment.payment?.status;
@@ -320,8 +603,10 @@ export default function Dashboard() {
                 const isPaidAndActive =
                   isPaid && !testCompleted && !isWindowExpired && !hasInvalidOrMissingExpiry;
 
-                // Step completion tracking (step 2 has no backend signal, so it follows test completion)
-                const step1Done = isCheckInComplete || testCompleted;
+                // Step completion tracking (step 2 has no backend signal, so it follows test completion).
+                // Step 1 counts for every paid test once the account's ID is verified.
+                // TODO: step 2 should follow the system check of this computer once that result is available.
+                const step1Done = isCheckInComplete || (isPaid && isAccountIdVerified) || testCompleted;
                 const step2Done = testCompleted;
                 const step3Done = testCompleted;
                 const stepsCompleted = [step1Done, step2Done, step3Done].filter(Boolean).length;
@@ -356,7 +641,7 @@ export default function Dashboard() {
                       'Up to 80 minutes, plus about 10 minutes of security checks. Find a quiet room.',
                     done: step3Done,
                     doneLabel: '', // Step 3 shows "View results" instead
-                    lockedHint: 'Unlocks after steps 1 and 2',
+                    lockedHint: step1Done ? 'Unlocks after step 2' : 'Unlocks after steps 1 and 2',
                     action: { to: '/check-in/start', label: 'Start test' },
                   },
                 ];
@@ -385,10 +670,86 @@ export default function Dashboard() {
                   ? `${purchaseDateLabel ? `Purchased ${purchaseDateLabel} · ` : ''}${paidProgressSummary}`
                   : `${lastAttemptLabel ? `Last attempt ${lastAttemptLabel} · ` : ''}${unpaidStatusLabel}`;
 
+                const isNextUp = activeIndex === 0 && activeTestCount >= 2;
+                const otherTestsHeading =
+                  activeIndex === 1 ? (
+                    <h2 className="text-sm font-semibold text-text-primary leading-5 mt-2 -mb-1">
+                      {otherActiveCount === 1 ? 'Your other test' : 'Your other tests'}
+                    </h2>
+                  ) : null;
+
+                // Secondary active tests: compact summary card, full tracker on "View steps"
+                if (activeIndex >= 1) {
+                  const isExpanded = expandedTestIds.includes(enrolment.id);
+                  const trackerId = `test-steps-${enrolment.id}`;
+                  const queueOrdinal = QUEUE_ORDINALS[activeIndex - 1];
+                  const queueBadge = queueOrdinal
+                    ? `After your ${queueOrdinal} test`
+                    : `After test ${activeIndex}`;
+                  const progressSummary = step1Done
+                    ? 'ID verified · only step 3 left once your computer is ready'
+                    : `${stepsCompleted} of 3 steps done`;
+
+                  return (
+                    <Fragment key={enrolment.id}>
+                      {otherTestsHeading}
+                      <div className="bg-white rounded-lg border border-border-default px-5 py-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-base font-bold text-text-primary leading-6">
+                                {enrolment.product?.name || TEST_DISPLAY_NAME}
+                              </h3>
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-surface-light text-text-secondary text-[10px] font-bold uppercase tracking-wide leading-4">
+                                {queueBadge}
+                              </span>
+                            </div>
+                            <p className="text-xs text-text-secondary leading-5 pt-1 mb-0">
+                              {purchaseDateLabel ? `Purchased ${purchaseDateLabel} · ` : ''}
+                              Take it by{' '}
+                              <strong className="font-bold text-text-primary">{windowCloseLabel}</strong>{' '}
+                              · {formatRemainingDaysLabel(daysLeft)}
+                            </p>
+                            <p
+                              className={`inline-flex items-center gap-1 text-xs leading-5 mb-0 ${
+                                step1Done ? 'text-success' : 'text-text-secondary'
+                              }`}
+                            >
+                              {step1Done && (
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                  <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
+                                </svg>
+                              )}
+                              {progressSummary}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleTestSteps(enrolment.id)}
+                            aria-expanded={isExpanded}
+                            aria-controls={trackerId}
+                            className="inline-flex items-center min-h-11 self-start sm:self-center bg-transparent border-none p-0 cursor-pointer text-sm font-semibold text-brand-primary-active underline whitespace-nowrap shrink-0"
+                          >
+                            {isExpanded ? 'Hide steps' : 'View steps'}
+                          </button>
+                        </div>
+                        {isExpanded && renderStepTracker(enrolment.id, steps, activeStep, trackerId)}
+                      </div>
+                    </Fragment>
+                  );
+                }
+
+                const isHighlighted = highlightedTestId === enrolment.id;
+
                 return (
                   <div
                     key={enrolment.id}
-                    className={`bg-white rounded-lg border border-brand-primary/40 ${isPaid ? 'p-7' : 'px-7 py-5'}`}
+                    id={getTestCardId(enrolment.id)}
+                    tabIndex={-1}
+                    data-highlighted={isHighlighted || undefined}
+                    className={`bg-white rounded-lg border border-brand-primary/40 outline-none transition-shadow ${
+                      isHighlighted ? 'ring-4 ring-accent-yellow' : ''
+                    } ${isPaid ? 'p-7' : 'px-7 py-5'}`}
                   >
                     {/* Header */}
                     <div
@@ -397,9 +758,16 @@ export default function Dashboard() {
                       }`}
                     >
                       <div>
-                        <h2 className="text-lg font-bold text-text-primary leading-7">
-                          {enrolment.product?.name || 'IDP English Test'}
-                        </h2>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-lg font-bold text-text-primary leading-7">
+                            {enrolment.product?.name || TEST_DISPLAY_NAME}
+                          </h2>
+                          {isNextUp && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-surface-warning-light text-brand-primary-active text-[10px] font-bold uppercase tracking-wide leading-4">
+                              Next up · Expires first
+                            </span>
+                          )}
+                        </div>
                         <p
                           className={`text-sm text-text-secondary leading-5 pt-1 ${
                             isPaid ? '' : 'mb-0'
@@ -563,103 +931,8 @@ export default function Dashboard() {
                     )}
 
                     {/* Steps (only shown when payment is completed and window is active or test is completed) */}
-                    {(isPaidAndActive || testCompleted) && (
-                      <>
-                        <ol className="list-none m-0 p-0 pt-6">
-                          {steps.map((step, index) => {
-                            const isActive = activeStep === step.number;
-                            const isLast = index === steps.length - 1;
-                            const badgeClass = step.done
-                              ? 'bg-surface-success-light border-success text-success'
-                              : isActive
-                                ? 'bg-brand-primary border-brand-primary text-white'
-                                : 'bg-white border-border-default text-text-secondary';
-
-                            return (
-                              <li
-                                key={step.number}
-                                className={`relative flex items-start gap-4 ${isLast ? '' : 'pb-7'}`}
-                              >
-                                <span
-                                  className={`flex items-center justify-center size-9 shrink-0 rounded-full border text-sm font-semibold leading-5 ${badgeClass}`}
-                                >
-                                  {step.done ? (
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-label="Completed">
-                                      <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
-                                    </svg>
-                                  ) : (
-                                    step.number
-                                  )}
-                                </span>
-
-                                {/* Connector line to next step */}
-                                {!isLast && (
-                                  <span
-                                    className="absolute left-4.5 top-10 bottom-1 w-px bg-border-subtle"
-                                    aria-hidden="true"
-                                  />
-                                )}
-
-                                <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-5">
-                                  <div className="flex-1 min-w-0">
-                                    <h3 className="text-base font-bold text-text-primary leading-6">
-                                      {step.title}
-                                    </h3>
-                                    <p className="text-sm text-text-secondary leading-relaxed pt-1">
-                                      {step.description}
-                                    </p>
-                                  </div>
-
-                                  {isActive && (
-                                    <Link
-                                      to={step.action.to}
-                                      onClick={
-                                        step.number === 1 ? () => startCheckIn(enrolment.id) : undefined
-                                      }
-                                      className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 transition-colors hover:bg-brand-primary-hover"
-                                    >
-                                      {step.action.label}
-                                    </Link>
-                                  )}
-                                  {step.done && step.doneLabel && (
-                                    <span className="inline-flex items-center gap-1 text-sm font-semibold text-success leading-5 whitespace-nowrap shrink-0">
-                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                                        <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
-                                      </svg>
-                                      {step.doneLabel}
-                                    </span>
-                                  )}
-                                  {!isActive && !step.done && step.lockedHint && (
-                                    <span className="text-sm text-text-secondary leading-5 whitespace-nowrap shrink-0">
-                                      {step.lockedHint}
-                                    </span>
-                                  )}
-                                  {step.number === 3 && step.done && (
-                                    <Link
-                                      to="/results"
-                                      className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 transition-colors hover:bg-brand-primary-hover"
-                                    >
-                                      View results →
-                                    </Link>
-                                  )}
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ol>
-
-                        {/* Footer links */}
-                        <div className="flex items-center gap-2 pt-6 text-sm">
-                          <a href="#" className="inline-flex items-center min-h-11 font-semibold text-brand-primary-active underline">
-                            What to expect on test day
-                          </a>
-                          <span className="text-text-primary">·</span>
-                          <a href="#" className="inline-flex items-center min-h-11 font-semibold text-brand-primary-active underline">
-                            Get help
-                          </a>
-                        </div>
-                      </>
-                    )}
+                    {(isPaidAndActive || testCompleted) &&
+                      renderStepTracker(enrolment.id, steps, activeStep)}
                   </div>
                 );
               })}
