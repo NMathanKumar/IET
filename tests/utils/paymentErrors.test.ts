@@ -3,16 +3,20 @@ import { EnrolmentStatus, PaymentStatus } from '@services/enrolment/types/shared
 import {
   buildSupportMailtoHref,
   DUPLICATE_ACCOUNT_CODE,
+  findExistingUnpaidEnrolmentForProduct,
   formatDisplayDate,
   formatLocalDateDDMMYYYY,
   formatPurchaseLimitMessage,
   formatRemainingDaysLabel,
+  getPaymentErrorGuidance,
   getTestWindowStatus,
   isPaymentCompleted,
+  isRetryDisabledForError,
   mapPaymentApiError,
   mapStripeLoadError,
   PURCHASE_LIMIT_REACHED_CODE,
   resolveLastAttemptDate,
+  resolveSafeExternalTestUrl,
   resolveTestWindowCloseDate,
   SUPPORT_EMAIL,
   toCheckoutProduct,
@@ -27,6 +31,19 @@ describe('paymentErrors', () => {
             provider: 'STRIPE',
             status: PaymentStatus.COMPLETED,
             amount: 89,
+            currency: 'AUD',
+          },
+        })
+      ).toBe(true);
+    });
+
+    it('returns true for a zero-total COMPLETED payment (100% Promotion Code discount)', () => {
+      expect(
+        isPaymentCompleted({
+          payment: {
+            provider: 'STRIPE',
+            status: PaymentStatus.COMPLETED,
+            amount: 0,
             currency: 'AUD',
           },
         })
@@ -144,6 +161,26 @@ describe('paymentErrors', () => {
       expect(mapped.title).toMatch(/already completed/i);
       expect(mapped.message).toMatch(/already been paid/i);
       expect(mapped.canStartNewPurchase).toBe(false);
+
+      const trailingPeriod = mapPaymentApiError({
+        status: 409,
+        message: '  The enrolment is already paid. ',
+      });
+      expect(trailingPeriod.kind).toBe('already-paid');
+    });
+
+    it('does not misclassify unrelated un-coded 409 errors as already-paid', () => {
+      const concurrentErr = new ApiError(409, 'Conflict', 'Concurrent state transition conflict');
+      const genericConflict = { status: 409, message: 'Resource conflict' };
+
+      for (const err of [concurrentErr, genericConflict]) {
+        const mapped = mapPaymentApiError(err);
+        expect(mapped.kind).toBe('unknown');
+        expect(mapped.title).toBe('Unable to complete purchase');
+        expect(mapped.message).not.toMatch(/already been paid/i);
+        expect(mapped.message).toContain(SUPPORT_EMAIL);
+        expect(mapped.canStartNewPurchase).toBe(false);
+      }
     });
 
     it.each([
@@ -243,6 +280,20 @@ describe('paymentErrors', () => {
       expect(directFieldsErr.kind).toBe('purchase-limit');
       expect(directFieldsErr.nextEligibleDateLabel).toBe('02/09/2026');
 
+      const whitespaceAndStatuslessLimit = mapPaymentApiError({
+        code: PURCHASE_LIMIT_REACHED_CODE,
+        title: '   ',
+        message: 'Next eligible date: {nextEligibleAt}',
+        nextEligibleAt: new Date(2026, 9, 3, 10, 0, 0).toISOString(),
+      });
+      expect(whitespaceAndStatuslessLimit).toEqual({
+        kind: 'purchase-limit',
+        title: 'Test purchase limit reached',
+        message: 'Next eligible date: 03/10/2026',
+        nextEligibleDateLabel: '03/10/2026',
+        canStartNewPurchase: false,
+      });
+
       expect(mapPaymentApiError('primitive error').kind).toBe('unknown');
       expect(mapPaymentApiError(null).kind).toBe('unknown');
     });
@@ -282,75 +333,146 @@ describe('paymentErrors', () => {
   });
 
   describe('resolveTestWindowCloseDate', () => {
-    it('uses testWindow.closesOn when valid', () => {
-      const closeDate = resolveTestWindowCloseDate(
-        '2026-12-10T00:00:00.000Z',
-        '2026-11-01T00:00:00.000Z'
+    it('returns the authoritative close date only when testWindow.closesOn is valid and never invents one', () => {
+      expect(resolveTestWindowCloseDate('2026-12-10T00:00:00.000Z')?.toISOString()).toBe(
+        '2026-12-10T00:00:00.000Z'
       );
-
-      expect(closeDate?.toISOString()).toBe('2026-12-10T00:00:00.000Z');
-    });
-
-    it('falls back to 21 days after enrolmentDateTime when closesOn is omitted', () => {
-      const closeDate = resolveTestWindowCloseDate(undefined, '2026-11-01T00:00:00.000Z');
-      expect(closeDate?.toISOString()).toBe('2026-11-22T00:00:00.000Z');
-    });
-
-    it('returns null when closesOn is invalid rather than inventing a fallback expiry', () => {
-      expect(resolveTestWindowCloseDate('not-a-date', '2026-11-01T00:00:00.000Z')).toBeNull();
-      expect(resolveTestWindowCloseDate('', '2026-11-01T00:00:00.000Z')).toBeNull();
-    });
-
-    it('returns null when closesOn is omitted and enrolmentDateTime is missing or invalid', () => {
-      expect(resolveTestWindowCloseDate(undefined, undefined)).toBeNull();
-      expect(resolveTestWindowCloseDate(undefined, 'invalid-date')).toBeNull();
+      expect(resolveTestWindowCloseDate(undefined)).toBeNull();
+      expect(resolveTestWindowCloseDate(null)).toBeNull();
+      expect(resolveTestWindowCloseDate('')).toBeNull();
+      expect(resolveTestWindowCloseDate('not-a-date')).toBeNull();
     });
   });
 
   describe('getTestWindowStatus & formatRemainingDaysLabel', () => {
-    const enrolmentDate = '2026-11-01T10:00:00.000Z';
+    const opensOn = '2026-11-01T10:00:00.000Z';
     const closesOn = '2026-11-22T10:00:00.000Z';
 
-    it('computes 21 days left on purchase and decrements deterministically across logins', () => {
-      expect(getTestWindowStatus(closesOn, enrolmentDate, new Date('2026-11-01T10:00:00.000Z'))).toEqual({
+    it('treats omitted testWindow on IN_PROGRESS enrolment as not yet opened without inventing an expiry', () => {
+      expect(
+        getTestWindowStatus(undefined, EnrolmentStatus.IN_PROGRESS, new Date('2026-11-27T10:00:00.000Z'))
+      ).toEqual({
+        closeDate: null,
+        daysLeft: 0,
+        isOpened: false,
+        isExpired: false,
+        hasInvalidOrMissingExpiry: false,
+      });
+    });
+
+    it('computes 21 days left from backend testWindow and decrements deterministically across logins', () => {
+      expect(
+        getTestWindowStatus(
+          { opensOn, closesOn },
+          EnrolmentStatus.CONFIRMED,
+          new Date('2026-11-01T10:00:00.000Z')
+        )
+      ).toEqual({
         closeDate: new Date(closesOn),
         daysLeft: 21,
+        isOpened: true,
         isExpired: false,
         hasInvalidOrMissingExpiry: false,
       });
 
-      expect(getTestWindowStatus(closesOn, enrolmentDate, new Date('2026-11-02T10:00:00.000Z')).daysLeft).toBe(20);
-      expect(getTestWindowStatus(closesOn, enrolmentDate, new Date('2026-11-06T10:00:00.000Z')).daysLeft).toBe(16);
-      expect(getTestWindowStatus(closesOn, enrolmentDate, new Date('2026-11-11T10:00:00.000Z')).daysLeft).toBe(11);
+      expect(
+        getTestWindowStatus(
+          { opensOn, closesOn },
+          EnrolmentStatus.CONFIRMED,
+          new Date('2026-11-02T10:00:00.000Z')
+        ).daysLeft
+      ).toBe(20);
+      expect(
+        getTestWindowStatus(
+          { opensOn, closesOn },
+          EnrolmentStatus.CONFIRMED,
+          new Date('2026-11-06T10:00:00.000Z')
+        ).daysLeft
+      ).toBe(16);
+      expect(
+        getTestWindowStatus(
+          { opensOn, closesOn },
+          EnrolmentStatus.CONFIRMED,
+          new Date('2026-11-11T10:00:00.000Z')
+        ).daysLeft
+      ).toBe(11);
     });
 
-    it('treats exact deadline and past dates as expired with 0 days left (never negative)', () => {
-      expect(getTestWindowStatus(closesOn, enrolmentDate, new Date(closesOn))).toEqual({
+    it('treats 1ms before deadline as 1 day left and exact deadline / past dates as expired with 0 days left (never negative)', () => {
+      expect(
+        getTestWindowStatus(
+          { opensOn, closesOn },
+          EnrolmentStatus.CONFIRMED,
+          new Date('2026-11-22T09:59:59.999Z')
+        )
+      ).toEqual({
+        closeDate: new Date(closesOn),
+        daysLeft: 1,
+        isOpened: true,
+        isExpired: false,
+        hasInvalidOrMissingExpiry: false,
+      });
+
+      expect(
+        getTestWindowStatus({ opensOn, closesOn }, EnrolmentStatus.CONFIRMED, new Date(closesOn))
+      ).toEqual({
         closeDate: new Date(closesOn),
         daysLeft: 0,
+        isOpened: true,
         isExpired: true,
         hasInvalidOrMissingExpiry: false,
       });
 
-      expect(getTestWindowStatus(closesOn, enrolmentDate, new Date('2026-11-25T10:00:00.000Z'))).toEqual({
+      expect(
+        getTestWindowStatus(
+          { opensOn, closesOn },
+          EnrolmentStatus.CONFIRMED,
+          new Date('2026-11-25T10:00:00.000Z')
+        )
+      ).toEqual({
         closeDate: new Date(closesOn),
         daysLeft: 0,
+        isOpened: true,
         isExpired: true,
         hasInvalidOrMissingExpiry: false,
       });
     });
 
-    it('flags missing or invalid expiry without inventing a date', () => {
-      expect(getTestWindowStatus('invalid-date', enrolmentDate, new Date('2026-11-05T10:00:00.000Z'))).toEqual({
+    it('flags invalid testWindow timestamps or CONFIRMED missing testWindow without inventing a date', () => {
+      expect(
+        getTestWindowStatus(
+          { opensOn, closesOn: 'invalid-date' },
+          EnrolmentStatus.IN_PROGRESS,
+          new Date('2026-11-05T10:00:00.000Z')
+        )
+      ).toEqual({
         closeDate: null,
         daysLeft: 0,
+        isOpened: false,
         isExpired: false,
         hasInvalidOrMissingExpiry: true,
       });
 
-      expect(getTestWindowStatus(undefined, undefined, new Date('2026-11-05T10:00:00.000Z'))).toEqual({
+      expect(
+        getTestWindowStatus(
+          { opensOn: 'not-a-date', closesOn },
+          EnrolmentStatus.CONFIRMED,
+          new Date('2026-11-05T10:00:00.000Z')
+        )
+      ).toEqual({
         closeDate: null,
         daysLeft: 0,
+        isOpened: false,
+        isExpired: false,
+        hasInvalidOrMissingExpiry: true,
+      });
+
+      expect(
+        getTestWindowStatus(undefined, EnrolmentStatus.CONFIRMED, new Date('2026-11-05T10:00:00.000Z'))
+      ).toEqual({
+        closeDate: null,
+        daysLeft: 0,
+        isOpened: false,
         isExpired: false,
         hasInvalidOrMissingExpiry: true,
       });
@@ -417,6 +539,257 @@ describe('paymentErrors', () => {
         status: 'ACTIVE',
         fees: [{ country: 'AUS', currency: 'USD', basePrice: 95 }],
       });
+    });
+
+    it('preserves zero amount when converting a 100%-discounted payment snapshot', () => {
+      expect(toCheckoutProduct(undefined, { amount: 0, currency: 'AUD' })).toEqual({
+        id: '',
+        name: 'IDP English Test',
+        description: '',
+        status: 'ACTIVE',
+        fees: [{ country: 'AUS', currency: 'AUD', basePrice: 0 }],
+      });
+    });
+  });
+
+  describe('findExistingUnpaidEnrolmentForProduct', () => {
+    const baseEnrolment = (id: string, productId: string, status?: PaymentStatus, amount = 89) =>
+      ({
+        id,
+        userProfileId: 'profile-1',
+        userProfile: {
+          id: 'profile-1',
+          sub: 'sub-1',
+          givenName: 'Jane',
+          familyName: 'Doe',
+          email: 'jane@example.com',
+          dateOfBirth: '1990-01-01',
+        },
+        product: {
+          id: productId,
+          name: 'IDP English Test',
+          fee: { country: 'AUS', currency: 'AUD', basePrice: 89 },
+        },
+        status: EnrolmentStatus.IN_PROGRESS,
+        enrolmentDateTime: '2026-11-10T10:00:00.000Z',
+        createdOn: '2026-11-10T10:00:00.000Z',
+        modifiedOn: '2026-11-10T10:00:00.000Z',
+        createdBy: 'system',
+        modifiedBy: 'system',
+        payment: status
+          ? {
+              provider: 'STRIPE' as const,
+              status,
+              amount,
+              currency: 'AUD',
+            }
+          : undefined,
+      });
+
+    it.each([
+      PaymentStatus.PENDING,
+      PaymentStatus.FAILED,
+      PaymentStatus.EXPIRED,
+      undefined,
+    ])('matches unpaid enrolment with status %s and same product.id', (status) => {
+      const enrolments = [
+        baseEnrolment('enrol-paid', 'prod-1', PaymentStatus.COMPLETED),
+        baseEnrolment('enrol-other-prod', 'prod-2', PaymentStatus.PENDING),
+        baseEnrolment('enrol-target', 'prod-1', status),
+      ];
+
+      expect(findExistingUnpaidEnrolmentForProduct(enrolments, 'prod-1')?.id).toBe('enrol-target');
+    });
+
+    it('ignores COMPLETED payments including $0 promotion-code checkouts', () => {
+      const enrolments = [
+        baseEnrolment('enrol-zero', 'prod-1', PaymentStatus.COMPLETED, 0),
+        baseEnrolment('enrol-paid', 'prod-1', PaymentStatus.COMPLETED, 89),
+      ];
+
+      expect(findExistingUnpaidEnrolmentForProduct(enrolments, 'prod-1')).toBeNull();
+    });
+
+    it('selects deterministically independent of GET /enrolments array order using API timestamps and status rank', () => {
+      const olderExpiredWithLateWebhook = {
+        ...baseEnrolment('enrol-older-expired', 'prod-1', PaymentStatus.EXPIRED),
+        enrolmentDateTime: '2026-11-01T10:00:00.000Z',
+        createdOn: '2026-11-01T10:00:00.000Z',
+        modifiedOn: '2026-11-20T10:35:00.000Z',
+        payment: {
+          provider: 'STRIPE' as const,
+          status: PaymentStatus.EXPIRED,
+          amount: 89,
+          currency: 'AUD',
+          createdOn: '2026-11-01T10:00:00.000Z',
+          receivedOn: '2026-11-20T10:35:00.000Z',
+        },
+      };
+      const newerPending = {
+        ...baseEnrolment('enrol-newer-pending', 'prod-1', PaymentStatus.PENDING),
+        enrolmentDateTime: '2026-11-15T10:00:00.000Z',
+        createdOn: '2026-11-15T10:00:00.000Z',
+        modifiedOn: '2026-11-15T10:00:00.000Z',
+        payment: {
+          provider: 'STRIPE' as const,
+          status: PaymentStatus.PENDING,
+          amount: 89,
+          currency: 'AUD',
+          createdOn: '2026-11-15T10:00:00.000Z',
+        },
+      };
+      const olderFailedWithLaterPaymentAttempt = {
+        ...baseEnrolment('enrol-retried-latest', 'prod-1', PaymentStatus.FAILED),
+        enrolmentDateTime: '2026-11-05T10:00:00.000Z',
+        createdOn: '2026-11-05T10:00:00.000Z',
+        modifiedOn: '2026-11-18T12:00:00.000Z',
+        payment: {
+          provider: 'STRIPE' as const,
+          status: PaymentStatus.FAILED,
+          amount: 89,
+          currency: 'AUD',
+          createdOn: '2026-11-18T12:00:00.000Z',
+        },
+      };
+
+      expect(
+        findExistingUnpaidEnrolmentForProduct(
+          [olderExpiredWithLateWebhook, newerPending],
+          'prod-1'
+        )?.id
+      ).toBe('enrol-newer-pending');
+      expect(
+        findExistingUnpaidEnrolmentForProduct(
+          [newerPending, olderExpiredWithLateWebhook],
+          'prod-1'
+        )?.id
+      ).toBe('enrol-newer-pending');
+
+      expect(
+        findExistingUnpaidEnrolmentForProduct(
+          [newerPending, olderFailedWithLaterPaymentAttempt],
+          'prod-1'
+        )?.id
+      ).toBe('enrol-retried-latest');
+
+      // Equal timestamps tie-break deterministically by status rank (PENDING > FAILED > EXPIRED)
+      const sameTimeExpired = baseEnrolment('enrol-z', 'prod-1', PaymentStatus.EXPIRED);
+      const sameTimePending = baseEnrolment('enrol-a', 'prod-1', PaymentStatus.PENDING);
+      expect(
+        findExistingUnpaidEnrolmentForProduct([sameTimeExpired, sameTimePending], 'prod-1')?.id
+      ).toBe('enrol-a');
+
+      // Omitted productId searches across products; equal initiation+status tie-break by modifiedOn/receivedOn then id
+      const crossProductEarlierMod = {
+        ...baseEnrolment('enrol-b', 'prod-2', PaymentStatus.FAILED),
+        modifiedOn: '2026-11-11T09:00:00.000Z',
+      };
+      const crossProductLaterMod = {
+        ...baseEnrolment('enrol-c', 'prod-1', PaymentStatus.FAILED),
+        modifiedOn: '2026-11-12T09:00:00.000Z',
+      };
+      expect(
+        findExistingUnpaidEnrolmentForProduct([crossProductEarlierMod, crossProductLaterMod])?.id
+      ).toBe('enrol-c');
+
+      const tieIdB = baseEnrolment('enrol-b', 'prod-1', PaymentStatus.PENDING);
+      const tieIdA = baseEnrolment('enrol-a', 'prod-1', PaymentStatus.PENDING);
+      expect(findExistingUnpaidEnrolmentForProduct([tieIdB, tieIdA], 'prod-1')?.id).toBe('enrol-a');
+    });
+  });
+
+  describe('isRetryDisabledForError & getPaymentErrorGuidance', () => {
+    it('disables retries for terminal business/session errors while preserving retryability for transient errors', () => {
+      expect(isRetryDisabledForError(null)).toBe(false);
+      expect(
+        isRetryDisabledForError(
+          mapPaymentApiError(
+            new ApiError(409, 'Conflict', 'Limit', { code: PURCHASE_LIMIT_REACHED_CODE })
+          )
+        )
+      ).toBe(true);
+      expect(
+        isRetryDisabledForError(
+          mapPaymentApiError(new ApiError(409, 'Conflict', 'The enrolment is already paid'))
+        )
+      ).toBe(true);
+      expect(
+        isRetryDisabledForError(
+          mapPaymentApiError(new ApiError(403, 'Forbidden', 'Blocked', { code: DUPLICATE_ACCOUNT_CODE }))
+        )
+      ).toBe(true);
+      expect(isRetryDisabledForError(mapPaymentApiError(new ApiError(401, 'Unauthorized', 'JWT')))).toBe(
+        true
+      );
+      expect(isRetryDisabledForError(mapPaymentApiError(new ApiError(404, 'Not Found', 'missing')))).toBe(
+        true
+      );
+
+      expect(isRetryDisabledForError(mapPaymentApiError(new ApiError(500, 'Error', 'Down')))).toBe(
+        false
+      );
+      expect(isRetryDisabledForError(mapPaymentApiError(new ApiError(0, 'Network', 'Offline')))).toBe(
+        false
+      );
+      expect(isRetryDisabledForError(mapPaymentApiError(new ApiError(429, 'Slow down', 'rate')))).toBe(
+        false
+      );
+      expect(isRetryDisabledForError(mapPaymentApiError(new ApiError(409, 'Conflict', 'Other')))).toBe(
+        false
+      );
+      expect(isRetryDisabledForError(mapStripeLoadError())).toBe(false);
+    });
+
+    it('provides concise non-leaking recovery guidance for structured errors', () => {
+      expect(
+        getPaymentErrorGuidance(
+          mapPaymentApiError(new ApiError(409, 'Conflict', 'Limit', { code: PURCHASE_LIMIT_REACHED_CODE }))
+        )
+      ).toMatch(/until your limit resets/i);
+      expect(
+        getPaymentErrorGuidance(
+          mapPaymentApiError(new ApiError(409, 'Conflict', 'The enrolment is already paid'))
+        )
+      ).toMatch(/check your dashboard/i);
+      expect(
+        getPaymentErrorGuidance(
+          mapPaymentApiError(new ApiError(409, 'Conflict', 'Internal text', { code: DUPLICATE_ACCOUNT_CODE }))
+        )
+      ).toMatch(/primary account/i);
+      expect(getPaymentErrorGuidance(mapPaymentApiError(new ApiError(401, 'Unauthorized', 'jwt')))).toMatch(
+        /sign in again/i
+      );
+      expect(
+        getPaymentErrorGuidance(mapPaymentApiError(new ApiError(429, 'Too Many Requests', 'slow')))
+      ).toMatch(/pause briefly/i);
+      expect(getPaymentErrorGuidance(mapPaymentApiError(new ApiError(500, 'Error', 'boom')))).toBeNull();
+    });
+  });
+
+  describe('resolveSafeExternalTestUrl', () => {
+    it('returns trimmed URL for valid https URLs and rejects unsafe or malformed URLs', () => {
+      expect(resolveSafeExternalTestUrl('https://speaknow.example.com/start?token=abc')).toBe(
+        'https://speaknow.example.com/start?token=abc'
+      );
+      expect(resolveSafeExternalTestUrl('  https://speaknow.example.com/launch  ')).toBe(
+        'https://speaknow.example.com/launch'
+      );
+      expect(resolveSafeExternalTestUrl('HTTPS://speaknow.example.com/launch')).toBe(
+        'HTTPS://speaknow.example.com/launch'
+      );
+
+      expect(resolveSafeExternalTestUrl('http://speaknow.example.com/start')).toBeNull();
+      expect(resolveSafeExternalTestUrl('//speaknow.example.com/start')).toBeNull();
+      expect(resolveSafeExternalTestUrl('ftp://speaknow.example.com/start')).toBeNull();
+      expect(resolveSafeExternalTestUrl('mailto:support@idpenglishtest.com')).toBeNull();
+      expect(resolveSafeExternalTestUrl('https://[invalid-host')).toBeNull();
+      expect(resolveSafeExternalTestUrl('javascript:alert(1)')).toBeNull();
+      expect(resolveSafeExternalTestUrl('data:text/html,test')).toBeNull();
+      expect(resolveSafeExternalTestUrl('/check-in/start')).toBeNull();
+      expect(resolveSafeExternalTestUrl('')).toBeNull();
+      expect(resolveSafeExternalTestUrl('   ')).toBeNull();
+      expect(resolveSafeExternalTestUrl(undefined)).toBeNull();
+      expect(resolveSafeExternalTestUrl(null)).toBeNull();
     });
   });
 });

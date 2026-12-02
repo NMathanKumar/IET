@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import PurchaseTest from '@pages/PurchaseTest/PurchaseTest';
 import type { Product } from '@types';
 import type { Enrolment } from '@services/enrolment';
+import { EnrolmentStatus, PaymentStatus } from '@services/enrolment/types/shared.types';
 
 // Mock useNavigate so we can assert navigation calls
 const mockNavigate = jest.fn();
@@ -395,8 +396,18 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('does NOT show the modal for an IN_PROGRESS enrolment (payment pending)', async () => {
-    mocks.mockGetEnrolments.mockResolvedValue([makeEnrolment({ status: 'IN_PROGRESS' })]);
+  it.each([
+    ['no payment', undefined],
+    ['PENDING payment', { provider: 'STRIPE' as const, status: PaymentStatus.PENDING, amount: 89, currency: 'AUD' }],
+    ['FAILED payment', { provider: 'STRIPE' as const, status: PaymentStatus.FAILED, amount: 89, currency: 'AUD' }],
+    ['EXPIRED payment', { provider: 'STRIPE' as const, status: PaymentStatus.EXPIRED, amount: 89, currency: 'AUD' }],
+  ])('does NOT show the modal for an unpaid IN_PROGRESS enrolment (%s)', async (_label, payment) => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({
+        status: EnrolmentStatus.IN_PROGRESS,
+        payment,
+      }),
+    ]);
 
     render(
       <MemoryRouter initialEntries={['/purchase']}>
@@ -406,6 +417,26 @@ describe('PurchaseTest — duplicate purchase warning', () => {
 
     await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('shows the warning modal when an IN_PROGRESS enrolment has COMPLETED payment and an open window', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({ status: EnrolmentStatus.IN_PROGRESS }),
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/purchase']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('dialog')).toBeInTheDocument();
+        expect(screen.getByText(/you already have an active test/i)).toBeInTheDocument();
+      },
+      { timeout: 3000 }
+    );
   });
 
   it('does NOT show the modal when the test window has expired', async () => {
@@ -517,5 +548,96 @@ describe('PurchaseTest — duplicate purchase warning', () => {
 
     await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('allows purchasing a new test without rescheduling when only an expired paid enrolment exists (R5.4)', async () => {
+    const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({ testWindow: { opensOn: '2026-10-01T00:00:00.000Z', closesOn: past } }),
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/book']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    const purchaseLink = await screen.findByRole('link', { name: /purchase test/i });
+    expect(purchaseLink).toHaveAttribute('href', '/checkout');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByText(/reschedul/i)).not.toBeInTheDocument();
+  });
+
+  it('does not invent a 21-day expiry date in the duplicate-purchase modal when IN_PROGRESS testWindow is unopened', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({
+        status: EnrolmentStatus.IN_PROGRESS,
+        testWindow: undefined,
+      }),
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/book']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/awaiting testing platform confirmation/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/once your registration is confirmed/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/valid until/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/from the date of purchase/i)).not.toBeInTheDocument();
+  });
+
+  it('keeps purchase eligibility independent of a COMPLETED test lacking backend result data (R6.3)', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({ status: EnrolmentStatus.COMPLETED }),
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/book']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    const purchaseLink = await screen.findByRole('link', { name: /purchase test/i });
+    expect(purchaseLink).toHaveAttribute('href', '/checkout');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('renders the active-test modal with wide fixed editorial styling matching OnboardingModal and releases scroll lock when dismissed', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({ status: EnrolmentStatus.IN_PROGRESS, testWindow: undefined }),
+    ]);
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/book']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    const dialog = await screen.findByRole('dialog', {
+      name: /you already have an active test/i,
+    });
+    const backdrop = screen.getByTestId('modal-backdrop');
+
+    expect(backdrop).toHaveClass('fixed', 'inset-0', 'h-[100dvh]', 'overscroll-none');
+    expect(dialog).toHaveClass('max-w-[820px]', 'rounded-[22px]', 'relative');
+    expect(document.body.style.overflow).toBe('hidden');
+    expect(document.documentElement.style.overflow).toBe('hidden');
+
+    fireEvent.click(screen.getByRole('button', { name: /buy another test/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(document.body.style.overflow).toBe('');
+    expect(document.documentElement.style.overflow).toBe('');
+
+    unmount();
   });
 });

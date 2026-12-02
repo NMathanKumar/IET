@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@hooks/useAuth';
 import { EnrolmentService } from '@services';
 import AppIcon, { type AppIconName } from '@components/AppIcon';
+import { lockBodyScroll, unlockBodyScroll } from '@components/common/Modal/scrollLock';
 
 const ONBOARDING_STEPS: {
   title: string;
@@ -141,13 +142,19 @@ export default function OnboardingModal({ isOpen, onClose, onExit }: OnboardingM
     navigate(destination, { replace: false });
   };
 
+  useEffect(() => {
+    if (!isOpen || hasExited) return;
+    lockBodyScroll();
+    return () => unlockBodyScroll();
+  }, [isOpen, hasExited]);
+
   if (!isOpen || hasExited) return null;
 
   return (
     <>
       {/* Modal backdrop */}
       <div
-        className="fixed inset-0 bg-black/50 z-40"
+        className="fixed inset-0 h-[100dvh] w-screen bg-black/50 z-[1040] overscroll-none"
         onClick={handleExit}
         role="presentation"
         aria-hidden="true"
@@ -155,7 +162,7 @@ export default function OnboardingModal({ isOpen, onClose, onExit }: OnboardingM
 
       {/* Modal container */}
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-6"
+        className="fixed inset-0 h-[100dvh] w-screen z-[1050] flex items-center justify-center p-4 sm:p-6 overflow-hidden overscroll-none"
         role="dialog"
         aria-modal="true"
         aria-labelledby="onboarding-title"
@@ -163,12 +170,12 @@ export default function OnboardingModal({ isOpen, onClose, onExit }: OnboardingM
         {/* Modal card */}
         <div
           ref={modalRef}
-          className="w-full max-w-[820px] bg-white border-[1.5px] border-border-default rounded-[22px] overflow-hidden shadow-[0_24px_60px_rgba(35,45,63,0.14)] pointer-events-auto"
+          className="relative w-full max-w-[820px] max-h-[calc(100dvh-32px)] sm:max-h-[calc(100dvh-48px)] flex flex-col bg-white border-[1.5px] border-border-default rounded-[22px] overflow-hidden shadow-[0_24px_60px_rgba(35,45,63,0.14)] pointer-events-auto overscroll-contain"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Close button */}
           <button
-            className="absolute top-4 right-4 z-10 w-8 h-8 flex items-center justify-center text-slate hover:text-ink transition-colors text-xl"
+            className="absolute top-4 right-4 z-10 w-8 h-8 flex items-center justify-center rounded-lg text-slate hover:text-ink hover:bg-surface-light transition-colors text-xl"
             onClick={handleExit}
             aria-label="Close onboarding"
             title="Close (Esc)"
@@ -178,7 +185,8 @@ export default function OnboardingModal({ isOpen, onClose, onExit }: OnboardingM
           </button>
 
           {/* Content grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-[1.55fr_0.65fr] gap-11 min-h-[360px] p-12 items-center">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+            <div className="grid grid-cols-1 lg:grid-cols-[1.55fr_0.65fr] gap-8 lg:gap-11 min-h-[360px] p-6 sm:p-10 lg:p-12 items-center">
             {/* Left: Text content */}
             <div>
               <p className="text-[11px] font-bold uppercase tracking-[0.09em] text-brand-primary mb-2.5 m-0">
@@ -225,9 +233,10 @@ export default function OnboardingModal({ isOpen, onClose, onExit }: OnboardingM
               </span>
             </div>
           </div>
+        </div>
 
           {/* Footer */}
-          <footer className="flex min-h-[82px] p-4.5 lg:p-[18px_28px_18px_50px] items-center justify-between gap-6 border-t border-border-subtle bg-[#fcfcfb]">
+          <footer className="flex flex-shrink-0 min-h-[82px] p-4.5 lg:p-[18px_28px_18px_50px] items-center justify-between gap-6 border-t border-border-subtle bg-[#fcfcfb]">
             {/* Progress dots */}
             <div className="flex items-center gap-1.75">
               {ONBOARDING_STEPS.map((item, index) => (

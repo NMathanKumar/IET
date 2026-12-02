@@ -40,6 +40,24 @@ describe('Alert', () => {
     expect(screen.getByTestId('alert-success')).toHaveAttribute('role', 'status');
   });
 
+  it('supports optional role, aria-label, and id overrides for static or described alerts', () => {
+    render(
+      <Alert
+        id="expiry-summary"
+        variant="warning"
+        role="region"
+        aria-label="Test expiry notice"
+        closeable={false}
+      >
+        Take your test soon
+      </Alert>
+    );
+    const alertEl = screen.getByTestId('alert-warning');
+    expect(alertEl).toHaveAttribute('id', 'expiry-summary');
+    expect(alertEl).toHaveAttribute('role', 'region');
+    expect(alertEl).toHaveAccessibleName('Test expiry notice');
+  });
+
   it('renders close button by default', () => {
     render(<Alert>Alert</Alert>);
     expect(screen.getByLabelText('Close alert')).toBeInTheDocument();

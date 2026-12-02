@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import Dashboard from '@pages/Dashboard/Dashboard';
-import { isCheckInComplete } from '@utils/checkIn';
+import { isCheckInComplete, startCheckIn } from '@utils/checkIn';
 
 // Create mocks before jest.mock factories run
 const mocks = (() => ({
@@ -235,6 +235,33 @@ describe('Dashboard', () => {
       await screen.findByRole('link', { name: /verify your id/i })
     ).toBeInTheDocument();
     expect(screen.queryByText(/id verified/i)).not.toBeInTheDocument();
+  });
+
+  it('records active check-in enrolment via startCheckIn when clicking Verify your ID', async () => {
+    mocks.mockAuthState = {
+      user: { username: 'test@example.com' },
+      isLoading: false,
+    };
+
+    mocks.mockGetEnrolments.mockResolvedValue([
+      {
+        id: 'test123',
+        testId: 'test123',
+        product: { name: 'IDP English Test' },
+        status: 'IN_PROGRESS',
+        payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
+        enrolmentDateTime: new Date().toISOString(),
+        testWindow: {
+          closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+        },
+      },
+    ]);
+
+    renderPage();
+
+    const verifyLink = await screen.findByRole('link', { name: /verify your id/i });
+    await userEvent.click(verifyLink);
+    expect(startCheckIn).toHaveBeenCalledWith('test123');
   });
 
   it('marks step 1 as verified when check-in was completed in the browser', async () => {
@@ -517,7 +544,7 @@ describe('Dashboard — 21-day test window expiry', () => {
     expect(await screen.findByText(/take it by 22 nov 2026 · 11 days left/i)).toBeInTheDocument();
   });
 
-  it('expires deterministically when closesOn is omitted and enrolmentDateTime is past 21 days', async () => {
+  it('does not invent an opened or expired 21-day window when paid IN_PROGRESS enrolment lacks testWindow', async () => {
     jest.setSystemTime(new Date('2026-11-27T10:00:00.000Z'));
     mocks.mockGetEnrolments.mockResolvedValue([
       makePaidEnrolment({ testWindow: undefined }),
@@ -525,14 +552,18 @@ describe('Dashboard — 21-day test window expiry', () => {
 
     renderPage();
 
-    expect(await screen.findByText(/test expired · 22 nov 2026/i)).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /verify your id/i })).not.toBeInTheDocument();
+    expect(await screen.findByText(/21-day window opens on confirmation/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /verify your id/i })).toBeInTheDocument();
+    expect(screen.queryByText(/test expired/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/days left/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/take it by/i)).not.toBeInTheDocument();
   });
 
-  it('enters a safe non-active state without inventing a date when both closesOn and enrolmentDateTime are missing', async () => {
+  it('enters a safe non-active state without inventing a date when CONFIRMED enrolment lacks testWindow', async () => {
     jest.setSystemTime(new Date('2026-11-10T10:00:00.000Z'));
     mocks.mockGetEnrolments.mockResolvedValue([
       makePaidEnrolment({
+        status: 'CONFIRMED',
         enrolmentDateTime: undefined,
         testWindow: undefined,
       }),
@@ -583,6 +614,56 @@ describe('Dashboard — 21-day test window expiry', () => {
     expect(screen.getByRole('link', { name: /view results/i })).toHaveAttribute('href', '/results');
     expect(screen.queryByText(/test expired/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/your 21-day test window has expired/i)).not.toBeInTheDocument();
+  });
+
+  it('hides acknowledgement Start test link and offers only Start a new purchase when a CONFIRMED enrolment has expired', async () => {
+    jest.setSystemTime(new Date('2026-11-27T10:00:00.000Z'));
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makePaidEnrolment({
+        status: 'CONFIRMED',
+        acknowledgement: {
+          externalSystemId: 'sn-exp-1',
+          testUrl: 'https://speaknow.example.com/start/expired',
+          createdOn: '2026-11-01T10:05:00.000Z',
+          modifiedOn: '2026-11-01T10:05:00.000Z',
+        },
+      }),
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/test expired · 22 nov 2026/i)).toBeInTheDocument();
+    expect(screen.getByText(/your 21-day test window has expired/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /start a new purchase/i })).toHaveAttribute('href', '/book');
+    expect(screen.queryByRole('link', { name: /start test/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/reschedul/i)).not.toBeInTheDocument();
+  });
+
+  it('keeps paid IN_PROGRESS enrolment active from payment.receivedOn date without inventing an expiry when testWindow is absent', async () => {
+    jest.setSystemTime(new Date('2026-11-27T10:00:00.000Z'));
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makePaidEnrolment({
+        status: 'IN_PROGRESS',
+        enrolmentDateTime: undefined,
+        testWindow: undefined,
+        payment: {
+          provider: 'STRIPE',
+          status: 'COMPLETED',
+          amount: 89,
+          currency: 'AUD',
+          receivedOn: '2026-11-01T10:00:00.000Z',
+        },
+      }),
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/21-day window opens on confirmation/i)).toBeInTheDocument();
+    expect(screen.getByText(/purchased 1 nov 2026 · 0 of 3 steps done/i)).toBeInTheDocument();
+    expect(screen.getByText(/confirming your test registration/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /refresh status/i })).toBeInTheDocument();
+    expect(screen.queryByText(/test expired/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/days left/i)).not.toBeInTheDocument();
   });
 });
 
@@ -760,6 +841,63 @@ describe('Dashboard — multiple active tests', () => {
     // Unpaid and expired tests are not counted as active
     expect(screen.getByText(/you have 2 tests\./i)).toBeInTheDocument();
   });
+
+  it('orders an opened CONFIRMED deadline ahead of a paid IN_PROGRESS test awaiting its testWindow', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      {
+        ...soonerTest,
+        id: 'enrol-unopened',
+        status: 'IN_PROGRESS',
+        enrolmentDateTime: '2026-11-25T09:00:00.000Z',
+        testWindow: undefined,
+      },
+      {
+        ...laterTest,
+        status: 'CONFIRMED',
+      },
+    ]);
+
+    renderPage();
+
+    const nextUp = await screen.findByText(/next up · expires first/i);
+    const pendingWindow = screen.getByText(/21-day window opens on confirmation/i);
+    expect(nextUp.compareDocumentPosition(pendingWindow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText(/take it by 21 dec 2026 · 21 days left/i)).toBeInTheDocument();
+  });
+
+  it('orders older purchases first when multiple active tests share the same close time or omit testWindow', async () => {
+    const olderUnopened = {
+      ...soonerTest,
+      id: 'enrol-older-unopened',
+      status: 'IN_PROGRESS',
+      enrolmentDateTime: undefined,
+      testWindow: undefined,
+      payment: {
+        provider: 'STRIPE',
+        status: 'COMPLETED',
+        amount: 89,
+        currency: 'AUD',
+        receivedOn: '2026-11-24T09:00:00.000Z',
+      },
+    };
+    const newerUnopened = {
+      ...laterTest,
+      id: 'enrol-newer-unopened',
+      status: 'IN_PROGRESS',
+      enrolmentDateTime: '2026-11-29T09:00:00.000Z',
+      testWindow: undefined,
+    };
+
+    mocks.mockGetEnrolments.mockResolvedValue([newerUnopened, olderUnopened]);
+
+    renderPage();
+
+    const firstPurchased = await screen.findByText(/purchased 24 nov 2026/i);
+    const secondPurchased = screen.getByText(/purchased 29 nov 2026/i);
+    expect(
+      firstPurchased.compareDocumentPosition(secondPurchased) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
 });
 
 describe('Dashboard — expiry warning', () => {
@@ -864,5 +1002,36 @@ describe('Dashboard — expiry warning', () => {
       jest.advanceTimersByTime(3000);
     });
     expect(card).not.toHaveAttribute('data-highlighted');
+  });
+
+  it('formats the expiry warning cleanly when enrolmentDateTime is missing (falling back to payment.receivedOn or omitting date)', async () => {
+    mocks.mockGetEnrolments.mockResolvedValueOnce([
+      {
+        ...expiringTest,
+        enrolmentDateTime: undefined,
+        payment: {
+          provider: 'STRIPE',
+          status: 'COMPLETED',
+          amount: 89,
+          currency: 'AUD',
+          receivedOn: '2026-11-12T09:00:00.000Z',
+        },
+      },
+    ]);
+
+    const firstRender = renderPage();
+    expect(await screen.findByText('Your test from 12 Nov expires in 3 days.')).toBeInTheDocument();
+    firstRender.unmount();
+
+    mocks.mockGetEnrolments.mockResolvedValueOnce([
+      {
+        ...expiringTest,
+        enrolmentDateTime: undefined,
+      },
+    ]);
+
+    renderPage();
+    expect(await screen.findByText('Your test expires in 3 days.')).toBeInTheDocument();
+    expect(screen.queryByText(/from\s+expires/i)).not.toBeInTheDocument();
   });
 });

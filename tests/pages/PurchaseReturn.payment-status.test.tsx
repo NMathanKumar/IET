@@ -98,6 +98,42 @@ describe('PurchaseReturn payment status handling (MSP-332)', () => {
     expect(mockCreateEnrolment).not.toHaveBeenCalled();
   });
 
+  it('COMPLETED payment with amount = 0 (100% Promotion Code discount) confirms purchase without requiring positive payment', async () => {
+    sessionStorage.setItem(PENDING_ENROLMENT_KEY, 'enrol-zero');
+    mockSearchParams = new URLSearchParams('?session_id=cs_promo_zero');
+    mockGetEnrolments.mockResolvedValue([
+      {
+        id: 'enrol-zero',
+        status: 'IN_PROGRESS',
+        enrolmentDateTime: '2026-11-01T10:00:00.000Z',
+        userProfile: { givenName: 'Jane', familyName: 'Doe' },
+        product: { id: 'p1', name: 'HST', fee: { country: 'AUS', currency: 'AUD', basePrice: 89 } },
+        testWindow: {
+          opensOn: '2026-11-01T10:00:00.000Z',
+          closesOn: '2026-11-22T10:00:00.000Z',
+        },
+        payment: {
+          checkoutSessionId: 'cs_promo_zero',
+          status: 'COMPLETED',
+          amount: 0,
+          currency: 'AUD',
+          provider: 'STRIPE',
+        },
+      },
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/payment confirmed/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /you've got your idp english test/i })).toBeInTheDocument();
+    expect(screen.getByText('22 Nov 2026')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /verify your id now/i })).toBeInTheDocument();
+    expect(sessionStorage.getItem(PENDING_ENROLMENT_KEY)).toBeNull();
+    expect(mockRetryFailedPayment).not.toHaveBeenCalled();
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled();
+    expect(mockCreateEnrolment).not.toHaveBeenCalled();
+  });
+
   it('FAILED payment displays reassurance, reasons, reference, support link, Back to dashboard, and retries without creating an enrolment', async () => {
     mockGetEnrolments.mockResolvedValue([makeEnrolment('FAILED', 'IN_PROGRESS')]);
 
@@ -248,5 +284,154 @@ describe('PurchaseReturn payment status handling (MSP-332)', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /dashboard/i })).toBeInTheDocument();
     });
+  });
+
+  it('exposes accessible loading status and focuses FAILED payment announcement', async () => {
+    let resolveEnrolments: ((value: unknown[]) => void) | undefined;
+    mockGetEnrolments.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveEnrolments = resolve;
+        })
+    );
+
+    renderPage();
+
+    const loadingStatus = screen.getByRole('status');
+    expect(loadingStatus).toHaveAttribute('aria-live', 'polite');
+    expect(loadingStatus).toHaveAttribute('aria-busy', 'true');
+    expect(loadingStatus).toHaveTextContent(/verifying payment/i);
+
+    resolveEnrolments?.([makeEnrolment('FAILED', 'IN_PROGRESS')]);
+    const failureAlert = await screen.findByRole('alert');
+    expect(failureAlert).toHaveTextContent(/payment failed/i);
+    const failureRegion = failureAlert.closest('[tabindex="-1"]') as HTMLElement;
+    expect(failureRegion).toHaveAccessibleName(/payment failed/i);
+    expect(failureRegion).toHaveFocus();
+  });
+
+  it('focuses role="alert" when verification error state is displayed', async () => {
+    mockSearchParams = new URLSearchParams('');
+    renderPage();
+
+    const errorAlert = await screen.findByRole('alert');
+    expect(errorAlert).toHaveTextContent(/payment session id not found/i);
+    expect(errorAlert).toHaveAttribute('aria-labelledby', 'purchase-return-error-heading');
+    expect(document.getElementById('purchase-return-error-heading')).toBeInTheDocument();
+    expect(errorAlert).toHaveFocus();
+  });
+
+  it('announces COMPLETED payment with role="status" and focuses confirmation container', async () => {
+    mockSearchParams = new URLSearchParams('?session_id=cs_test_123');
+    mockGetEnrolments.mockResolvedValueOnce([makeEnrolment('COMPLETED', 'IN_PROGRESS')]);
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(/payment confirmed/i);
+    });
+    expect(screen.getByRole('status').closest('[tabindex="-1"]')).toHaveFocus();
+  });
+
+  it('refreshes enrolments on 409 already-paid during FAILED card retry and transitions to Payment confirmed ($0 promo included)', async () => {
+    sessionStorage.setItem(PENDING_ENROLMENT_KEY, 'enrol-123');
+    mockSearchParams = new URLSearchParams('?session_id=cs_test_123');
+    mockGetEnrolments
+      .mockResolvedValueOnce([makeEnrolment('FAILED', 'IN_PROGRESS')])
+      .mockResolvedValueOnce([
+        {
+          ...makeEnrolment('COMPLETED', 'IN_PROGRESS'),
+          payment: {
+            checkoutSessionId: 'cs_test_123',
+            status: 'COMPLETED',
+            amount: 0,
+            currency: 'AUD',
+            provider: 'STRIPE',
+          },
+        },
+      ]);
+    mockRetryFailedPayment.mockRejectedValueOnce(
+      new ApiError(409, 'Conflict', 'The enrolment is already paid')
+    );
+
+    renderPage();
+
+    await userEvent.click(await screen.findByRole('button', { name: /^try again$/i }));
+
+    expect(await screen.findByText(/payment confirmed/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /you've got your idp english test/i })).toBeInTheDocument();
+    expect(sessionStorage.getItem(PENDING_ENROLMENT_KEY)).toBeNull();
+    expect(mockGetEnrolments).toHaveBeenCalledTimes(2);
+    expect(mockRetryFailedPayment).toHaveBeenCalledTimes(1);
+    expect(mockCreateEnrolment).not.toHaveBeenCalled();
+  });
+
+  it('shows Payment already completed inline on PurchaseReturn when 409 refresh still shows FAILED', async () => {
+    mockSearchParams = new URLSearchParams('?session_id=cs_test_123');
+    mockGetEnrolments
+      .mockResolvedValueOnce([makeEnrolment('FAILED', 'IN_PROGRESS')])
+      .mockResolvedValueOnce([makeEnrolment('FAILED', 'IN_PROGRESS')]);
+    mockRetryFailedPayment.mockRejectedValueOnce(
+      new ApiError(409, 'Conflict', 'The enrolment is already paid')
+    );
+
+    renderPage();
+
+    await userEvent.click(await screen.findByRole('button', { name: /^try again$/i }));
+
+    expect(await screen.findByText(/payment already completed/i)).toBeInTheDocument();
+    expect(screen.getByTestId('alert-info')).toHaveAttribute('role', 'alert');
+    expect(screen.getByRole('button', { name: /^try again$/i })).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: /use a different payment method/i })
+    ).toBeDisabled();
+    expect(screen.queryByText(/payment confirmed/i)).not.toBeInTheDocument();
+    expect(mockGetEnrolments).toHaveBeenCalledTimes(2);
+    expect(mockRetryFailedPayment).toHaveBeenCalledTimes(1);
+    expect(mockCreateEnrolment).not.toHaveBeenCalled();
+  });
+
+  it('offers Sign in again on 401 unauthorized and Check payment status on retryable polling errors', async () => {
+    mockSearchParams = new URLSearchParams('?session_id=cs_test_123');
+    mockGetEnrolments.mockRejectedValueOnce(new ApiError(401, 'Unauthorized', 'Expired token'));
+
+    const unauthRun = renderPage();
+
+    expect(await screen.findByRole('heading', { name: /session expired/i })).toBeInTheDocument();
+    const signInBtn = screen.getByRole('button', { name: /sign in again/i });
+    await userEvent.click(signInBtn);
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith('/signin', { replace: true });
+    });
+    unauthRun.unmount();
+
+    mockNavigate.mockClear();
+    mockGetEnrolments.mockClear();
+    mockGetEnrolments.mockRejectedValue(new ApiError(500, 'Server Error', 'Gateway timeout'));
+    jest.useFakeTimers();
+
+    const retryRun = renderPage();
+    await waitFor(() => {
+      expect(mockGetEnrolments).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => {
+      for (let i = 0; i < 12; i += 1) {
+        await jest.advanceTimersByTimeAsync(2500);
+      }
+    });
+    jest.useRealTimers();
+
+    expect(
+      await screen.findByRole('heading', { name: /payment service unavailable/i })
+    ).toBeInTheDocument();
+    const recheckBtn = screen.getByRole('button', { name: /check payment status/i });
+
+    mockGetEnrolments.mockResolvedValueOnce([makeEnrolment('COMPLETED', 'IN_PROGRESS')]);
+    await userEvent.click(recheckBtn);
+
+    expect(await screen.findByText(/payment confirmed/i)).toBeInTheDocument();
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled();
+    expect(mockCreateEnrolment).not.toHaveBeenCalled();
+    retryRun.unmount();
   });
 });

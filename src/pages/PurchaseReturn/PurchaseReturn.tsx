@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@components/common/Button';
 import { Card } from '@components/common/Card';
+import PaymentErrorActions from '@components/PaymentErrorActions';
 import PaymentFailureCard from '@components/PaymentFailureCard';
 import { EnrolmentService } from '@services';
 import type { Enrolment } from '@services/enrolment';
@@ -9,9 +10,11 @@ import { PENDING_ENROLMENT_KEY } from '../Checkout/Checkout';
 import { startCheckIn } from '@utils/checkIn';
 import {
   formatDisplayDate,
+  getPaymentErrorGuidance,
+  getTestWindowStatus,
   isPaymentCompleted,
   mapPaymentApiError,
-  resolveTestWindowCloseDate,
+  type PaymentErrorKind,
 } from '@utils/paymentErrors';
 
 // Stripe redirects before its webhook marks the payment COMPLETED, so poll while PENDING.
@@ -27,17 +30,75 @@ export default function PurchaseReturn() {
   const [error, setError] = useState<string | null>(null);
   const [errorTitle, setErrorTitle] = useState<string>('Payment verification failed');
   const [errorMode, setErrorMode] = useState<ErrorMode>('generic');
+  const [errorKind, setErrorKind] = useState<PaymentErrorKind | null>(null);
+  const [retryNonce, setRetryNonce] = useState<number>(0);
   const [failedEnrolment, setFailedEnrolment] = useState<Enrolment | null>(null);
   const [success, setSuccess] = useState<boolean>(false);
   const [enrolment, setEnrolment] = useState<Enrolment | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+  const errorRef = useRef<HTMLDivElement>(null);
+  const failureRef = useRef<HTMLDivElement>(null);
+  const successRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const handleFailedCardAlreadyPaid = async (enrolmentId: string): Promise<boolean> => {
+    if (sessionStorage.getItem(PENDING_ENROLMENT_KEY) === enrolmentId) {
+      sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
+    }
+
+    try {
+      const refreshed = (await EnrolmentService.getEnrolments()) ?? [];
+      if (!isMountedRef.current) {
+        return false;
+      }
+
+      const refreshedEnrolment = refreshed.find((e: Enrolment) => e.id === enrolmentId);
+      if (refreshedEnrolment && isPaymentCompleted(refreshedEnrolment)) {
+        setFailedEnrolment(null);
+        setError(null);
+        setEnrolment(refreshedEnrolment);
+        setSuccess(true);
+        setLoading(false);
+        return true;
+      }
+    } catch {
+      if (!isMountedRef.current) {
+        return false;
+      }
+    }
+
+    return false;
+  };
+
+  useEffect(() => {
+    if (error) {
+      errorRef.current?.focus();
+    } else if (failedEnrolment) {
+      failureRef.current?.focus();
+    } else if (success && enrolment) {
+      successRef.current?.focus();
+    }
+  }, [error, failedEnrolment, success, enrolment]);
 
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const fail = (message: string, title = 'Payment problem', mode: ErrorMode = 'generic') => {
+    const fail = (
+      message: string,
+      title = 'Payment problem',
+      mode: ErrorMode = 'generic',
+      kind: PaymentErrorKind | null = null
+    ) => {
       if (cancelled) return;
       setErrorMode(mode);
+      setErrorKind(kind);
       setErrorTitle(title);
       setError(message);
       setLoading(false);
@@ -50,11 +111,12 @@ export default function PurchaseReturn() {
       attempt: number,
       message: string,
       title = 'Payment problem',
-      mode: ErrorMode = 'generic'
+      mode: ErrorMode = 'generic',
+      kind: PaymentErrorKind | null = null
     ) => {
       if (cancelled) return;
       if (attempt + 1 >= MAX_POLL_ATTEMPTS) {
-        fail(message, title, mode);
+        fail(message, title, mode, kind);
         return;
       }
       timer = setTimeout(() => verifyPayment(attempt + 1), POLL_INTERVAL_MS);
@@ -78,11 +140,11 @@ export default function PurchaseReturn() {
           mapped.kind === 'not-found' ||
           mapped.kind === 'validation'
         ) {
-          fail(mapped.message, mapped.title);
+          fail(mapped.message, mapped.title, 'generic', mapped.kind);
           return;
         }
         // Right after the Stripe redirect the session/response may settle briefly.
-        retryOr(attempt, mapped.message, mapped.title);
+        retryOr(attempt, mapped.message, mapped.title, 'generic', mapped.kind);
         return;
       }
       if (cancelled) return;
@@ -137,14 +199,17 @@ export default function PurchaseReturn() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [searchParams]);
+  }, [searchParams, retryNonce]);
 
   // Loading state
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-full border-4 border-brand-primary border-t-transparent animate-spin mb-3"></div>
+        <div role="status" aria-live="polite" aria-busy="true" className="text-center">
+          <div
+            aria-hidden="true"
+            className="inline-flex items-center justify-center w-12 h-12 rounded-full border-4 border-brand-primary border-t-transparent animate-spin mb-3"
+          ></div>
           <p className="text-[13px] text-slate">Verifying payment...</p>
         </div>
       </div>
@@ -153,15 +218,23 @@ export default function PurchaseReturn() {
 
   // Dedicated Payment Failure state (FAILED)
   if (failedEnrolment) {
+    const failureHeadingId = `payment-failure-heading-${failedEnrolment.id}`;
     return (
-      <div className="flex items-center justify-center min-h-screen px-4 py-6">
+      <div
+        ref={failureRef}
+        tabIndex={-1}
+        aria-labelledby={failureHeadingId}
+        className="flex items-center justify-center min-h-screen px-4 py-6 outline-none"
+      >
         <PaymentFailureCard
           enrolmentId={failedEnrolment.id}
           paymentReference={failedEnrolment.id}
+          headingId={failureHeadingId}
           product={failedEnrolment.product}
           payment={failedEnrolment.payment}
           paymentStatus={failedEnrolment.payment?.status}
           onGoToDashboard={() => navigate('/dashboard', { replace: true })}
+          onAlreadyPaid={handleFailedCardAlreadyPaid}
         />
       </div>
     );
@@ -169,18 +242,48 @@ export default function PurchaseReturn() {
 
   // Error state (EXPIRED / PENDING timeout / generic verification issue)
   if (error) {
+    const checkoutSessionId = searchParams.get('session_id');
+    const isAlreadyPaidError = errorKind === 'already-paid';
+    const errorGuidance = getPaymentErrorGuidance(
+      errorKind ? { kind: errorKind } : null
+    );
+    const canRecheckStatus =
+      Boolean(checkoutSessionId) &&
+      (errorMode === 'pending' ||
+        errorKind === 'network' ||
+        errorKind === 'server' ||
+        errorKind === 'rate-limit');
+    const hasCustomActions = errorKind === 'unauthorized' || errorKind === 'duplicate-account';
+
     return (
       <div className="flex items-center justify-center min-h-screen px-4 py-6">
-        <div className="w-full max-w-[550px] bg-white rounded-xl border border-border-subtle shadow-sm p-7 md:p-8">
+        <div
+          ref={errorRef}
+          role="alert"
+          aria-labelledby="purchase-return-error-heading"
+          tabIndex={-1}
+          className="w-full max-w-[550px] bg-white rounded-xl border border-border-subtle shadow-sm p-7 md:p-8 outline-none"
+        >
           <div className="flex flex-col items-center text-center">
-            <div className="w-12 h-12 rounded-full bg-surface-error-light flex items-center justify-center mb-4">
-              <svg className="w-6 h-6 text-brand-red" fill="currentColor" viewBox="0 0 20 20">
+            <div
+              className={`w-12 h-12 rounded-full flex items-center justify-center mb-4 ${
+                isAlreadyPaidError ? 'bg-surface-brand text-brand-primary' : 'bg-surface-error-light text-brand-red'
+              }`}
+              aria-hidden="true"
+            >
+              <svg focusable="false" className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
                 <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
               </svg>
             </div>
             
-            <h1 className="text-[20px] font-black text-brand-red mb-2">{errorTitle}</h1>
-            <p className="text-[13px] text-slate mb-6">{error}</p>
+            <h1
+              id="purchase-return-error-heading"
+              className={`text-[20px] font-black mb-2 ${isAlreadyPaidError ? 'text-ink' : 'text-brand-red'}`}
+            >
+              {errorTitle}
+            </h1>
+            <p className={`text-[13px] text-slate ${errorGuidance ? 'mb-2' : 'mb-6'}`}>{error}</p>
+            {errorGuidance && <p className="text-[12px] text-slate mb-6">{errorGuidance}</p>}
 
             <div className="w-full flex flex-col gap-2.5">
               {errorMode === 'expired' && (
@@ -193,8 +296,32 @@ export default function PurchaseReturn() {
                   Start a new purchase
                 </Button>
               )}
+              {hasCustomActions && errorKind && (
+                <PaymentErrorActions
+                  kind={errorKind}
+                  showSupportLink={errorKind === 'duplicate-account'}
+                  buttonFullWidth
+                  className="w-full flex flex-col items-center gap-2.5"
+                />
+              )}
+              {canRecheckStatus && (
+                <Button
+                  variant="primary"
+                  size="medium"
+                  fullWidth
+                  onClick={() => {
+                    setError(null);
+                    setErrorKind(null);
+                    setErrorMode('generic');
+                    setLoading(true);
+                    setRetryNonce((prev) => prev + 1);
+                  }}
+                >
+                  Check payment status
+                </Button>
+              )}
               <Button
-                variant={errorMode === 'expired' ? 'secondary' : 'primary'}
+                variant={errorMode === 'expired' || canRecheckStatus || hasCustomActions ? 'secondary' : 'primary'}
                 size="medium"
                 fullWidth
                 onClick={() => navigate('/dashboard', { replace: true })}
@@ -208,15 +335,16 @@ export default function PurchaseReturn() {
     );
   }
 
-  // Success state (unchanged from confirmed baseline)
+  // Success state (preserves payment confirmation without inventing an unopened test window)
   if (success && enrolment) {
-    // The test window closes 21 days after confirmation; fall back deterministically if omitted.
-    const closesOn = resolveTestWindowCloseDate(
-      enrolment.testWindow?.closesOn,
-      enrolment.enrolmentDateTime
-    );
-    const closesOnLabel = formatDisplayDate(closesOn);
-    const fullName = `${enrolment.userProfile.givenName} ${enrolment.userProfile.familyName}`;
+    const windowStatus = getTestWindowStatus(enrolment.testWindow, enrolment.status);
+    const closesOnLabel = windowStatus.isOpened
+      ? formatDisplayDate(windowStatus.closeDate)
+      : null;
+    const isWindowNotOpenedYet = !enrolment.testWindow && enrolment.status !== 'CONFIRMED';
+    const fullName = enrolment.userProfile
+      ? `${enrolment.userProfile.givenName} ${enrolment.userProfile.familyName}`
+      : 'your ID profile';
 
     const nextSteps = [
       {
@@ -239,9 +367,14 @@ export default function PurchaseReturn() {
     ];
 
     return (
-      <div className="flex justify-center w-full px-4">
+      <div
+        ref={successRef}
+        tabIndex={-1}
+        aria-labelledby="purchase-confirmed-heading"
+        className="flex justify-center w-full px-4 outline-none"
+      >
         <Card bordered={false} padding="lg" className="w-full max-w-2xl shadow-card!">
-          <div className="flex flex-col items-center text-center">
+          <div role="status" className="flex flex-col items-center text-center">
             <div className="w-12 h-12 rounded-full bg-surface-success-light flex items-center justify-center mb-3">
               <svg
                 className="w-6 h-6 text-success"
@@ -259,13 +392,15 @@ export default function PurchaseReturn() {
               Payment confirmed
             </span>
 
-            <h1 className="text-2xl font-black text-ink mb-1">You&apos;ve got your IDP English Test</h1>
+            <h1 id="purchase-confirmed-heading" className="text-2xl font-black text-ink mb-1">You&apos;ve got your IDP English Test</h1>
 
             <p className="text-sm text-slate mb-4">
               {closesOnLabel ? (
                 <>
                   Take it any time before <strong className="text-ink">{closesOnLabel}</strong>.{' '}
                 </>
+              ) : isWindowNotOpenedYet ? (
+                <>Your 21-day test window will open once your test registration is confirmed. </>
               ) : null}
               Here&apos;s what happens next.
             </p>
@@ -274,7 +409,10 @@ export default function PurchaseReturn() {
           <ol className="divide-y divide-border-subtle mb-6">
             {nextSteps.map((step, index) => (
               <li key={step.title} className="flex gap-3 py-3 text-left">
-                <span className="w-6 h-6 rounded-full bg-surface-brand text-brand-primary text-xs font-bold flex items-center justify-center shrink-0">
+                <span
+                  aria-hidden="true"
+                  className="w-6 h-6 rounded-full bg-surface-brand text-brand-primary text-xs font-bold flex items-center justify-center shrink-0"
+                >
                   {index + 1}
                 </span>
                 <div className="flex-1">

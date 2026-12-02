@@ -68,7 +68,9 @@ jest.mock('@components/common/Input', () => ({
 }));
 
 jest.mock('@components/common/Card', () => ({
-  Card: ({ children, ...props }: { children: React.ReactNode; [key: string]: unknown }) => <div {...props}>{children}</div>,
+  Card: ({ children, className }: { children: React.ReactNode; className?: string }) => (
+    <div className={className}>{children}</div>
+  ),
 }));
 
 jest.mock('react-router-dom', () => {
@@ -326,7 +328,11 @@ describe('Checkout Page', () => {
       renderPage();
 
       await waitFor(() => {
-        expect(screen.getByText(/initializing payment form/i)).toBeInTheDocument();
+        const initText = screen.getByText(/initializing payment form/i);
+        expect(initText).toBeInTheDocument();
+        const statusRegion = initText.closest('[role="status"]');
+        expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+        expect(statusRegion).toHaveAttribute('aria-busy', 'true');
       });
     });
   });

@@ -20,7 +20,8 @@ export enum EnrolmentStatus {
 
 /**
  * Payment Status Enumeration
- * PENDING (checkout started) → COMPLETED or EXPIRED. FAILED is not used yet.
+ * PENDING (checkout started) → COMPLETED or EXPIRED.
+ * FAILED: last try to pay was refused (checkout stays open); COMPLETED or EXPIRED follows.
  */
 export enum PaymentStatus {
   PENDING = 'PENDING',
@@ -49,10 +50,21 @@ export enum ProductStatus {
 
 /**
  * Test Window
- * The time in which the test taker can take the test. It starts when the enrolment is confirmed.
+ * The time in which the test taker can take the test. Opens when the enrolment is confirmed.
  */
 export interface TestWindow {
   opensOn: string; // ISO 8601 date-time, When the enrolment was confirmed, the window opens
   closesOn: string; // ISO 8601 date-time, 21 days later, the last moment to take the test
+}
+
+/**
+ * SpeakNow Acknowledgement
+ * Present on CONFIRMED enrolments after EnrolmentAcknowledged is received.
+ */
+export interface Acknowledgement {
+  externalSystemId?: string;
+  testUrl: string;
+  createdOn: string;
+  modifiedOn: string;
 }
 

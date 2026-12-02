@@ -56,6 +56,7 @@ async function runAllPollAttempts() {
 describe('PurchaseReturn Page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    sessionStorage.clear();
     // Default for tests that do not set their own enrolments.
     jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([]);
   });
@@ -143,13 +144,50 @@ describe('PurchaseReturn Page', () => {
       });
     });
 
-    it('falls back to 21 days after enrolment when the test window is missing', async () => {
+    it('does not invent a 21-day deadline when testWindow has not yet been opened on paid IN_PROGRESS enrolment', async () => {
       const { render: renderComponent } = renderPage('cs_test_123');
       renderComponent();
 
-      await waitFor(() => {
-        expect(screen.getByText('14 Dec 2024')).toBeInTheDocument();
-      });
+      expect(await screen.findByText(/payment confirmed/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/your 21-day test window will open once your test registration is confirmed\./i)
+      ).toBeInTheDocument();
+      expect(screen.queryByText('14 Dec 2024')).not.toBeInTheDocument();
+      expect(screen.queryByText(/take it any time before/i)).not.toBeInTheDocument();
+    });
+
+    it('displays the authoritative backend testWindow.closesOn deadline once opened', async () => {
+      jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
+        {
+          id: 'enrol-123',
+          status: 'CONFIRMED',
+          enrolmentDateTime: '2024-11-23T10:00:00Z',
+          userProfile: { givenName: 'Jane', familyName: 'Doe' },
+          product: {
+            id: 'prod-hst',
+            name: 'HST',
+            fee: { country: 'AUS', currency: 'AUD', basePrice: 89 },
+          },
+          testWindow: {
+            opensOn: '2026-11-01T10:00:00.000Z',
+            closesOn: '2026-11-22T10:00:00.000Z',
+          },
+          payment: {
+            checkoutSessionId: 'cs_test_123',
+            status: 'COMPLETED',
+            amount: 89,
+            currency: 'AUD',
+            provider: 'STRIPE',
+            createdOn: '2025-01-15T09:30:00Z',
+          },
+        },
+      ] as any);
+
+      const { render: renderComponent } = renderPage('cs_test_123');
+      renderComponent();
+
+      expect(await screen.findByText(/take it any time before/i)).toBeInTheDocument();
+      expect(screen.getByText('22 Nov 2026')).toBeInTheDocument();
     });
 
     it('renders safely without inventing a date when closesOn is invalid', async () => {
@@ -215,6 +253,17 @@ describe('PurchaseReturn Page', () => {
         button.click();
         expect(navigate).toHaveBeenCalledWith('/dashboard', { replace: true });
       });
+    });
+
+    it('stores check-in enrolment and navigates to /check-in/about when "Verify your ID now" is clicked', async () => {
+      const { render: renderComponent, navigate } = renderPage('cs_test_123');
+      renderComponent();
+
+      const verifyBtn = await screen.findByRole('button', { name: /verify your id now/i });
+      verifyBtn.click();
+
+      expect(sessionStorage.getItem('idp-test-check-in-enrolment')).toBe('enrol-123');
+      expect(navigate).toHaveBeenCalledWith('/check-in/about');
     });
   });
 

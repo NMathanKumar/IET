@@ -6,7 +6,10 @@
  */
 
 export interface AlertProps {
+  id?: string;
   variant?: 'info' | 'success' | 'warning' | 'error';
+  role?: 'alert' | 'status' | 'region';
+  'aria-label'?: string;
   title?: string;
   children: React.ReactNode;
   onClose?: () => void;
@@ -87,7 +90,10 @@ const getAlertClasses = (variant: string): string => {
 };
 
 export const Alert: React.FC<AlertProps> = ({
+  id,
   variant = 'info',
+  role,
+  'aria-label': ariaLabel,
   title,
   children,
   onClose,
@@ -96,10 +102,16 @@ export const Alert: React.FC<AlertProps> = ({
 }) => {
   const alertClasses = getAlertClasses(variant);
   const baseClasses = `flex gap-4 p-4 rounded-md border-l-4 bg-white text-sm leading-normal ${alertClasses}`;
-  const role = variant === 'error' || variant === 'warning' ? 'alert' : 'status';
+  const resolvedRole = role ?? (variant === 'error' || variant === 'warning' ? 'alert' : 'status');
 
   return (
-    <div role={role} className={`${baseClasses} ${className}`} data-testid={`alert-${variant}`}>
+    <div
+      id={id}
+      role={resolvedRole}
+      aria-label={ariaLabel}
+      className={`${baseClasses} ${className}`}
+      data-testid={`alert-${variant}`}
+    >
       <div className="flex-shrink-0 flex items-start pt-0.5 w-5 h-5" aria-hidden="true">
         {iconMap[variant]}
       </div>

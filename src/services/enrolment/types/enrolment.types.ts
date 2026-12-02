@@ -10,7 +10,7 @@
  */
 
 import type { Fee } from './testtaker.types';
-import type { EnrolmentStatus, PaymentStatus, TestWindow } from './shared.types';
+import type { Acknowledgement, EnrolmentStatus, PaymentStatus, TestWindow } from './shared.types';
 
 /**
  * Enrolment Request
@@ -50,6 +50,7 @@ export interface CreateEnrolmentResponse {
   checkInDetails?: CheckInDetails;
   payment?: Payment;
   testWindow?: TestWindow;
+  acknowledgement?: Acknowledgement;
 }
 
 /**
@@ -105,7 +106,7 @@ export interface CheckInDetails {
  */
 export interface Payment {
   provider: 'STRIPE'; // The payment provider
-  status: PaymentStatus; // PENDING (checkout started) → COMPLETED or EXPIRED
+  status: PaymentStatus; // PENDING → COMPLETED | FAILED | EXPIRED
   amount: number; // The amount to pay, in the same units as the fee of the enrolment
   currency: string; // ISO 4217, e.g. AUD, USD, INR
   checkoutSessionId?: string; // Id of the checkout session at the provider
