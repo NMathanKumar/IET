@@ -2,6 +2,15 @@
 
 This document separates **historical test/coverage runs** from **current unverified edits** and **latest static checks**. No test suite is reported as passing unless an execution result directly confirmed it after the latest edits to those files.
 
+> **Evidence status and limitations (added in the latest documentation review):**
+> - **Not reproduced:** Every result below was recorded by earlier sessions. The latest review did not run tests, builds, lint or typecheck, so none of these results has been reproduced.
+> - **No verified commit SHA:** No recorded run names a commit SHA or timestamp. HEAD during the latest review was `f3638d5`, but nothing shows the runs executed against it. Re-run and record the SHA before relying on these figures.
+> - **Counts are separate runs, not one total:** `50` suites / `792` passed / `1` excluded (baseline, filtered); `8` suites / `191` passed (targeted rerun); `2` suites / `42` passed (Phase 5 targeted run). The `8`- and `2`-suite runs overlap the baseline, and the baseline excluded `Results.test.tsx`; do not add the totals. No single unfiltered full-suite run (`T39a`) has been recorded.
+> - **"Skipped" wording:** Where this document says `R6.3` was "skipped" or "intentionally skipped", the recorded baseline command excluded it with a `--testNamePattern` filter. The test (`tests/pages/PurchaseTest.test.tsx`) is a normal `it(...)` in source and is not marked `skip`.
+> - **TypeScript is not fully clean:** `npm run typecheck` uses `tsconfig.build.json` (includes `src` only, excludes `tests`) and `tsconfig.infra.json`. It does not cover test files. `tsc -p tsconfig.json --noEmit` still reports `2` errors in `tests/pages/PurchaseTest.test.tsx` (lines `386`, `460`).
+> - **Paths:** `D:\HST` and `D:\iet-enrolment-ms` are earlier authors' local paths and do not exist on the machine used for the latest review. Links in this file are now repository-relative; backend references could not be re-verified.
+> - **Line anchors:** `#L...` anchors and `lines N` references below were recorded earlier and have not been re-checked against the current files.
+
 ---
 
 ## 1. Current Verification Summary
@@ -9,12 +18,12 @@ This document separates **historical test/coverage runs** from **current unverif
 | Scope / Check | Latest Result | Currency Relative to Current Working Tree | Notes / Exclusions |
 |---|---|---|---|
 | **Full non-Phase-5 FE unit + V8 coverage run** | **Passed:** `50` suites passed, `792` tests passed, `0` failed, `1` skipped (`R6.3`), `793` total (`35.296 s`); Stmts `95.49%`, Branches `88.07%`, Funcs `82.75%`, Lines `95.49%` | **Historical baseline** (preceded `8`-suite fixes & `2`-suite Phase 5 run) | Excluded `Results.test.tsx`, `R6.3` in `PurchaseTest.test.tsx`, `src/pages/Results/**`, and `tests/integration/`. |
-| **Initial `8`-suite coverage-gap run** | **Failed (6 passed / 2 failed):** `189` passed, `2` failed, `191` total (`12.206 s`) | **Superseded pre-fix run** (`Dashboard.tsx` & `PurchaseTest.payment-recovery.test.tsx` subsequently fixed and re-run) | Failures were fixed in [Dashboard.tsx](file:///D:/HST/src/pages/Dashboard/Dashboard.tsx#L90-L106) and [PurchaseTest.payment-recovery.test.tsx](file:///D:/HST/tests/pages/PurchaseTest.payment-recovery.test.tsx#L756). |
-| **Confirmed `8`-suite non-Phase-5 rerun** | **Passed:** `8` suites passed, `191` tests passed, `0` failures | **Current** (executed after latest non-Phase-5 fixes) | Verifies all `8` coverage-gap suites including `Dashboard.test.tsx` and `PurchaseTest.payment-recovery.test.tsx`. |
-| **Confirmed `2`-suite Phase 5 run (`Results.test.tsx` & `PurchaseTest.test.tsx` incl. `R6.3`)** | **Passed:** `2` suites passed, `42` tests passed, `0` failures | **Current** (executed after [Results.tsx](file:///D:/HST/src/pages/Results/Results.tsx) & [Results.test.tsx](file:///D:/HST/tests/pages/Results.test.tsx) edits) | Combined with `8`-suite rerun: **`10` suites passed, `233` tests passed, `0` failures**. Canonical `R6.1`–`R6.2` start-gating & `R8` RO visibility remain `BE BLOCKED` / `OUT OF SCOPE`. |
-| **Latest static checks (`typecheck`, `eslint`, `diff --check`)** | **Passed** after all FE source/test edits (`tsc --noEmit` on `tsconfig.json` exited `1` solely on `2` pre-existing untouched `PurchaseTest.test.tsx` errors) | **Current** (executed after latest source/test edits) | `npx eslint src/pages/Results/Results.tsx tests/pages/Results.test.tsx`: `0` errors, `0` warnings. Does not run Jest or integration suites. |
+| **Initial `8`-suite coverage-gap run** | **Failed (6 passed / 2 failed):** `189` passed, `2` failed, `191` total (`12.206 s`) | **Superseded pre-fix run** (`Dashboard.tsx` & `PurchaseTest.payment-recovery.test.tsx` subsequently fixed and re-run) | Failures were fixed in [Dashboard.tsx](../../../src/pages/Dashboard/Dashboard.tsx#L90-L106) and [PurchaseTest.payment-recovery.test.tsx](../../../tests/pages/PurchaseTest.payment-recovery.test.tsx#L756). |
+| **Confirmed `8`-suite non-Phase-5 rerun** | **Passed:** `8` suites passed, `191` tests passed, `0` failures | **Recorded as current; not reproduced, no commit SHA** (executed after latest non-Phase-5 fixes) | Verifies all `8` coverage-gap suites including `Dashboard.test.tsx` and `PurchaseTest.payment-recovery.test.tsx`. |
+| **Confirmed `2`-suite Phase 5 run (`Results.test.tsx` & `PurchaseTest.test.tsx` incl. `R6.3`)** | **Passed:** `2` suites passed, `42` tests passed, `0` failures | **Recorded as current; not reproduced, no commit SHA** (executed after [Results.tsx](../../../src/pages/Results/Results.tsx) & [Results.test.tsx](../../../tests/pages/Results.test.tsx) edits) | Combined with `8`-suite rerun: **`10` suites passed, `233` tests passed, `0` failures** (sum of the two targeted runs only; not additive to the `50`-suite baseline). Canonical `R6.1`–`R6.2` start-gating & `R8` RO visibility remain `BE BLOCKED` / `OUT OF SCOPE`. |
+| **Latest static checks (`typecheck`, `eslint`, `diff --check`)** | **Partially passed (recorded, not reproduced):** `npm run typecheck` (build config: src only; infra config: infra), targeted ESLint and `git diff --check` recorded as passing. The complete `tsc -p tsconfig.json --noEmit` check is **NOT clean**: it exited `1` on `2` pre-existing `PurchaseTest.test.tsx` errors at lines `386` and `460`; the file also contains the `R6.3` test, so "untouched" is unverified and should be confirmed with `git diff`. | **Recorded as current; not reproduced, no commit SHA** (executed after latest source/test edits) | `npx eslint src/pages/Results/Results.tsx tests/pages/Results.test.tsx`: `0` errors, `0` warnings. Does not run Jest or integration suites. |
 | **Backend (`D:\iet-enrolment-ms`)** | **Clean / unmodified** (`git status --short` empty) | Current (read-only discipline) | Backend unit, integration, webhook, and concurrency tests live outside `D:\HST`. |
-| **Live Stripe / E2E / Integration (`T40`, `tests/integration/`)** | `T40` **user-confirmed completed externally**; `tests/integration/` excluded by [jest.config.cjs](file:///D:/HST/jest.config.cjs) | Outside offline Jest scope | Live demo evidence resides outside `D:\HST`; Phase 5 retake start-gating & RO visibility remain `BE BLOCKED` / `OUT OF SCOPE`. |
+| **Live Stripe / E2E / Integration (`T40`, `tests/integration/`)** | `T40` **user-confirmed completed externally**; `tests/integration/` excluded by [jest.config.cjs](../../../jest.config.cjs) | Outside offline Jest scope | Live demo evidence resides outside `D:\HST`. `T40` caveat: the confirmation is the user's external statement, no evidence artefact is held in this repo, and Product must clarify which scenarios were demonstrated because expiry (`T25`), retake blocking (`T28`) and RO visibility (`T31`) are `BE BLOCKED` / `OUT OF SCOPE`. Phase 5 retake start-gating & RO visibility remain `BE BLOCKED` / `OUT OF SCOPE`. |
 
 ---
 
@@ -89,19 +98,21 @@ node ./node_modules/jest/bin/jest.js tests/components/PaymentFailureCard.test.ts
 
 ## 5. Latest Static Checks (Executed After Phase 5 & Non-Phase-5 Edits)
 
-- **`npm run typecheck`** (`tsc -p tsconfig.build.json && tsc -p tsconfig.infra.json`): **Passed** (`exit 0`).
+- **`npm run typecheck`** (`tsc -p tsconfig.build.json && tsc -p tsconfig.infra.json`): **Passed** (`exit 0`) as recorded. Partial check only: `tsconfig.build.json` includes `src` and excludes `tests`, so test-file errors are not reported by this command.
 - **Targeted ESLint (Phase 5 files)** (`npx eslint src/pages/Results/Results.tsx tests/pages/Results.test.tsx`): **Passed** (`exit 0`; `0` errors, `0` warnings).
 - **Targeted ESLint (prior 2 fixes)** (`npx eslint src/pages/Dashboard/Dashboard.tsx tests/pages/PurchaseTest.payment-recovery.test.tsx`): **Passed** (`exit 0`; `0` errors; `0` warnings in `PurchaseTest.payment-recovery.test.tsx`; `5` pre-existing warnings in `Dashboard.tsx` lines `115, 116, 283, 653, 654`).
   - *(Earlier targeted ESLint across all `8` edited test files also passed with `0` errors and `10` pre-existing `@typescript-eslint/no-explicit-any` warnings in `PurchaseReturn.test.tsx`.)*
 - **`git diff --check`**: **Passed** (`exit 0`).
-- **`npx tsc -p tsconfig.json --noEmit`**: `0` errors across all edited files; exited `1` solely due to `2` known pre-existing untouched errors in `tests/pages/PurchaseTest.test.tsx` (`lines 386, 460`).
+- **`npx tsc -p tsconfig.json --noEmit`**: `0` errors across all edited files; exited `1` due to `2` known pre-existing errors in `tests/pages/PurchaseTest.test.tsx` (`lines 386, 460`). The file also contains the `R6.3` test, so "untouched" is unverified and should be confirmed with `git diff`.
 - **`git -C D:\iet-enrolment-ms status --short`**: **Empty** (`exit 0`, backend clean/unmodified).
 
 ---
 
-## 6. Confirmed Targeted Verification Runs (`10` Suites, `233` Tests Passed, `0` Failures)
+## 6. Confirmed Targeted Verification Runs (`10` Suites, `233` Tests Passed, `0` Failures; sum of the two targeted runs only, not additive to the `50`-suite baseline)
 
-User-confirmed targeted Jest executions completed after the latest non-Phase-5 fixes ([Dashboard.tsx](file:///D:/HST/src/pages/Dashboard/Dashboard.tsx) & [PurchaseTest.payment-recovery.test.tsx](file:///D:/HST/tests/pages/PurchaseTest.payment-recovery.test.tsx)) and Phase 5 hardening ([Results.tsx](file:///D:/HST/src/pages/Results/Results.tsx) & [Results.test.tsx](file:///D:/HST/tests/pages/Results.test.tsx)):
+> **Reading these numbers:** the `10` suites / `233` tests are the sum of the two targeted runs only (`8` suites / `191` tests plus `2` suites / `42` tests). Those suites also appear in, or overlap, the `50`-suite baseline (`792` tests), and the baseline excluded `Results.test.tsx` and the `R6.3` test via `--testPathIgnorePatterns` and `--testNamePattern`. Do not add these totals together. No single unfiltered full-suite run (`T39a`) has been performed.
+
+User-confirmed targeted Jest executions completed after the latest non-Phase-5 fixes ([Dashboard.tsx](../../../src/pages/Dashboard/Dashboard.tsx) & [PurchaseTest.payment-recovery.test.tsx](../../../tests/pages/PurchaseTest.payment-recovery.test.tsx)) and Phase 5 hardening ([Results.tsx](../../../src/pages/Results/Results.tsx) & [Results.test.tsx](../../../tests/pages/Results.test.tsx)):
 
 1. **Confirmed Phase 5 Run (`2` suites passed, `42` tests passed, `0` failures):**
 ```powershell
@@ -114,7 +125,7 @@ node ./node_modules/jest/bin/jest.js tests/pages/Results.test.tsx tests/pages/Pu
 node ./node_modules/jest/bin/jest.js tests/components/PaymentFailureCard.test.tsx tests/pages/Dashboard.test.tsx tests/pages/Dashboard.payment-recovery.test.tsx tests/pages/Checkout.resilience.test.tsx tests/pages/PurchaseReturn.test.tsx tests/pages/PurchaseTest.payment-recovery.test.tsx tests/hooks/useAuth.test.tsx tests/utils/checkIn.test.ts
 ```
 
-3. **Combined Confirmed Total:** **`10` suites passed, `233` tests passed, `0` failures.**
+3. **Combined Confirmed Total:** **`10` suites passed, `233` tests passed, `0` failures.** (Sum of the two targeted runs only; not additive to the `50`-suite baseline, which excluded `Results.test.tsx` and the `R6.3` test via command-line flags.)
 
 - **Console Warnings Policy:** Expected React / test-mock / component console warnings listed in Section 4 (`useAuth.test.tsx` `act(...)` in pre-existing `RG-4` & unprovidered error boundary throw, `PurchaseReturn.test.tsx` local Button mock `fullWidth` prop warning, and `PurchaseTest.payment-recovery.test.tsx` `getProducts` log output) remain recorded as non-failing test output and are **not** globally suppressed.
 - **Remaining Unverified Scope (`T39` / Phase 5):** Offline Jest runs exclude `tests/integration/`, automated live Stripe iframe E2E (`T21`), BE contract/concurrency/webhook suites (`D:\iet-enrolment-ms`), and blocked Phase 5 canonical features (`T28`–`T29` start-gating, IDV photo upload, `T31`–`T33` RO result visibility/audit). Full aggregate V8 coverage metrics from Section 3 precede the latest `8`-suite fixes and Phase 5 `Results.tsx` additions.
