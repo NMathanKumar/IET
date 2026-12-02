@@ -489,5 +489,25 @@ describe('Onboarding Modal', () => {
         expect(container.querySelector('[role="dialog"]')).not.toBeInTheDocument();
       });
     });
+
+    it('keeps OnboardingModal fixed above navigation with card-relative close positioning and viewport scroll lock', async () => {
+      const { container } = await renderOpenModal();
+
+      const dialog = screen.getByRole('dialog');
+      const backdrop = container.querySelector('[role="presentation"]');
+
+      expect(backdrop).toHaveClass('fixed', 'inset-0', 'z-[1040]', 'overscroll-none');
+      expect(dialog).toHaveClass('fixed', 'inset-0', 'h-[100dvh]', 'z-[1050]', 'overscroll-none');
+      expect(dialog.firstElementChild).toHaveClass('relative', 'max-w-[820px]', 'overscroll-contain');
+      expect(document.body.style.overflow).toBe('hidden');
+      expect(document.documentElement.style.overflow).toBe('hidden');
+
+      fireEvent.click(screen.getByLabelText('Close onboarding'));
+
+      await waitFor(() => {
+        expect(document.body.style.overflow).toBe('');
+        expect(document.documentElement.style.overflow).toBe('');
+      });
+    });
   });
 });

@@ -118,7 +118,10 @@ export default function AppShell() {
         </div>
 
         {/* Page Content Area */}
-        <div className="flex-1 overflow-auto md:px-[clamp(24px,4vw,56px)] md:py-2 px-4 py-1 min-w-0">
+        <div
+          data-modal-scroll-lock="true"
+          className="flex-1 overflow-auto md:px-[clamp(24px,4vw,56px)] md:py-2 px-4 py-1 min-w-0"
+        >
           <Outlet />
         </div>
       </main>

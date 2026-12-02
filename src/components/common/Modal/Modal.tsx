@@ -37,6 +37,22 @@ function getVisibleFocusable(container: Element | null): Element[] {
   return Array.from(container.querySelectorAll(FOCUSABLE)).filter((el) => !isHidden(el));
 }
 
+export type ModalSize = 'md' | 'lg' | 'xl' | 'wide';
+export type ModalVariant = 'default' | 'editorial';
+
+const MODAL_SIZE_CLASSES: Record<ModalSize, string> = {
+  md: 'max-w-md',
+  lg: 'max-w-xl',
+  xl: 'max-w-2xl',
+  wide: 'max-w-[820px]',
+};
+
+const MODAL_VARIANT_CLASSES: Record<ModalVariant, string> = {
+  default: 'rounded-lg shadow-lg',
+  editorial:
+    'border-[1.5px] border-border-default rounded-[22px] shadow-[0_24px_60px_rgba(35,45,63,0.14)]',
+};
+
 export interface ModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -44,6 +60,10 @@ export interface ModalProps {
   children: React.ReactNode;
   closeOnBackdrop?: boolean;
   closeLabel?: string;
+  size?: ModalSize;
+  variant?: ModalVariant;
+  ariaLabelledBy?: string;
+  contentClassName?: string;
   className?: string;
 }
 
@@ -54,6 +74,10 @@ export const Modal: React.FC<ModalProps> = ({
   children,
   closeOnBackdrop = true,
   closeLabel = 'Close dialog',
+  size = 'md',
+  variant = 'default',
+  ariaLabelledBy,
+  contentClassName,
   className = '',
 }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -131,7 +155,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 bg-[rgba(0,0,0,0.5)] flex items-center justify-center p-4 z-[1050]"
+      className="fixed inset-0 h-[100dvh] w-screen bg-black/50 flex items-center justify-center p-4 sm:p-6 z-[1050] overflow-hidden overscroll-none"
       onMouseDown={onBackdropMouseDown}
       data-testid="modal-backdrop"
     >
@@ -139,9 +163,9 @@ export const Modal: React.FC<ModalProps> = ({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={title ? titleId : undefined}
+        aria-labelledby={title ? titleId : ariaLabelledBy}
         tabIndex={-1}
-        className={`bg-white rounded-lg shadow-lg w-full max-w-md max-h-[calc(100vh-64px)] flex flex-col overflow-hidden ${className}`}
+        className={`relative bg-white w-full ${MODAL_SIZE_CLASSES[size]} max-h-[calc(100dvh-32px)] sm:max-h-[calc(100dvh-48px)] flex flex-col overflow-hidden ${MODAL_VARIANT_CLASSES[variant]} ${className}`}
         onKeyDown={handleKeyDown}
       >
         {title && (
@@ -166,7 +190,9 @@ export const Modal: React.FC<ModalProps> = ({
             </button>
           </div>
         )}
-        <div className="p-6 overflow-y-auto">{children}</div>
+        <div className={contentClassName ?? 'p-6 overflow-y-auto overscroll-contain'}>
+          {children}
+        </div>
       </div>
     </div>,
     document.body

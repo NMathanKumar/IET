@@ -248,9 +248,12 @@ describe('Checkout resilience (MSP-332)', () => {
 
     renderCheckout({ product: PRODUCT });
 
+    const alertRegion = await screen.findByRole('alert');
     expect(
-      await screen.findByRole('heading', { name: /test purchase limit reached/i })
+      screen.getByRole('heading', { name: /test purchase limit reached/i })
     ).toBeInTheDocument();
+    expect(alertRegion).toHaveClass('bg-white', 'rounded-[20px]');
+    expect(screen.getByText(/30-day purchase limit/i)).toBeInTheDocument();
     expect(screen.getByText(/you can purchase another test from 29\/11\/2026\./i)).toBeInTheDocument();
     expect(mockCreatePaymentSession).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /go to dashboard/i })).toBeInTheDocument();

@@ -25,6 +25,25 @@ const CHECKOUT_FEATURES = [
   'Certified in days',
 ];
 
+function getCheckoutErrorEyebrow(kind: PaymentUiError['kind']): string {
+  switch (kind) {
+    case 'purchase-limit':
+      return '30-day purchase limit';
+    case 'already-paid':
+      return 'Payment status';
+    case 'duplicate-account':
+      return 'Account verification';
+    case 'unauthorized':
+      return 'Session expired';
+    case 'rate-limit':
+      return 'Too many attempts';
+    case 'network':
+      return 'Connection issue';
+    default:
+      return 'Checkout notice';
+  }
+}
+
 export { PENDING_ENROLMENT_KEY };
 
 interface CheckoutLocationState {
@@ -262,21 +281,21 @@ export default function Checkout() {
   // Show loading state
   if (loading && !error && !paidSuccessEnrolment) {
     return (
-      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-4">
-        <div className="max-w-[600px]">
+      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-0">
+        <div
+          role="status"
+          aria-live="polite"
+          aria-busy="true"
+          className="bg-white border-[1.5px] border-border-default rounded-[20px] shadow-[0_12px_32px_rgba(35,45,63,0.06)] text-center py-14 px-6"
+        >
           <div
-            role="status"
-            aria-live="polite"
-            aria-busy="true"
-            className="text-center py-12"
-          >
-            <div
-              aria-hidden="true"
-              className="inline-block animate-spin rounded-full h-12 w-12 border-4 border-brand-primary border-t-transparent mb-4"
-            ></div>
-            <p className="text-[14px] text-slate">Setting up your test purchase...</p>
-            <p className="text-[12px] text-slate mt-2">Please wait while we create your enrolment and payment session</p>
-          </div>
+            aria-hidden="true"
+            className="inline-block animate-spin rounded-full h-12 w-12 border-4 border-brand-primary border-t-transparent mb-4"
+          ></div>
+          <p className="text-[15px] font-bold text-ink m-0">Setting up your test purchase...</p>
+          <p className="text-[13px] text-slate mt-2 mb-0">
+            Please wait while we create your enrolment and payment session
+          </p>
         </div>
       </div>
     );
@@ -285,46 +304,55 @@ export default function Checkout() {
   // Show paid/success state when 409 refresh confirms payment.status === COMPLETED
   if (paidSuccessEnrolment) {
     return (
-      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-4">
-        <div className="max-w-[600px]">
-          <div
-            ref={paidSuccessRef}
-            role="status"
-            aria-live="polite"
-            aria-labelledby="checkout-paid-heading"
-            tabIndex={-1}
-            className="bg-surface-success-light border-2 border-success/40 rounded-2xl p-6 md:p-8 mb-6 outline-none"
-          >
-            <div className="flex items-start gap-4">
-              <div className="w-12 h-12 rounded-xl bg-white flex items-center justify-center flex-shrink-0 text-success">
-                <svg
-                  aria-hidden="true"
-                  focusable="false"
-                  className="w-6 h-6"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={2.5}
-                  viewBox="0 0 24 24"
-                >
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                </svg>
-              </div>
-              <div className="flex-1">
-                <h2 id="checkout-paid-heading" className="text-[18px] font-black text-ink mb-2">
-                  Payment already completed
-                </h2>
-                <p className="text-[14px] text-slate mb-4">
-                  This enrolment has already been paid for and your payment is confirmed. No duplicate charge or new enrolment was created.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => navigate('/dashboard', { replace: true })}
-                  className="inline-block px-6 py-2 rounded-lg bg-brand-primary text-white text-[13px] font-black no-underline hover:opacity-90 transition"
-                >
-                  Go to Dashboard
-                </button>
-              </div>
+      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-0">
+        <div
+          ref={paidSuccessRef}
+          role="status"
+          aria-live="polite"
+          aria-labelledby="checkout-paid-heading"
+          tabIndex={-1}
+          className="bg-white border-[1.5px] border-border-default border-t-4 border-t-success rounded-[20px] shadow-[0_14px_38px_rgba(35,45,63,0.08)] overflow-hidden outline-none"
+        >
+          <div className="p-6 sm:p-8 lg:p-10 flex flex-col sm:flex-row sm:items-start gap-5">
+            <div className="w-14 h-14 rounded-2xl bg-surface-success-light border border-success/20 flex items-center justify-center flex-shrink-0 text-success">
+              <svg
+                aria-hidden="true"
+                focusable="false"
+                className="w-7 h-7"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2.5}
+                viewBox="0 0 24 24"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
             </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-[0.09em] text-success mb-1.5 m-0">
+                Payment confirmed
+              </p>
+              <h2
+                id="checkout-paid-heading"
+                className="text-[clamp(21px,2.5vw,26px)] font-bold leading-[1.2] text-ink mb-2.5 font-['Farro',sans-serif]"
+              >
+                Payment already completed
+              </h2>
+              <p className="text-[15px] text-slate leading-[1.65] m-0">
+                This enrolment has already been paid for and your payment is confirmed. No duplicate charge or new enrolment was created.
+              </p>
+            </div>
+          </div>
+          <div className="px-6 sm:px-8 lg:px-10 py-4.5 border-t border-border-subtle bg-[#fcfcfb] flex flex-wrap items-center justify-between gap-3">
+            <p className="hidden sm:block text-[12px] text-slate m-0">
+              View your confirmed test status and next steps on your dashboard.
+            </p>
+            <button
+              type="button"
+              onClick={() => navigate('/dashboard', { replace: true })}
+              className="inline-flex items-center justify-center min-h-[42px] px-5 py-2.5 rounded-[10px] bg-brand-primary text-white text-[13px] font-bold hover:bg-brand-primary-hover transition-colors cursor-pointer sm:ml-auto"
+            >
+              Go to Dashboard
+            </button>
           </div>
         </div>
       </div>
@@ -335,87 +363,117 @@ export default function Checkout() {
   if (error) {
     const isAlreadyPaidError = error.kind === 'already-paid';
     const guidance = getPaymentErrorGuidance(error);
+    const eyebrow = getCheckoutErrorEyebrow(error.kind);
     const errorReference =
       activeEnrolmentId ?? (location.state as CheckoutLocationState | null)?.enrolmentId;
 
     return (
-      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-4">
-        <div className="max-w-[600px]">
-          <div
-            ref={errorRef}
-            role="alert"
-            aria-labelledby="checkout-error-heading"
-            tabIndex={-1}
-            className={`${
-              isAlreadyPaidError
-                ? 'bg-surface-brand border-2 border-accent-yellow'
-                : 'bg-surface-error-light border-2 border-surface-error-light'
-            } rounded-2xl p-6 md:p-8 mb-6 outline-none`}
-          >
-            <div className="flex items-start gap-4">
-              <div
-                className={`w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 ${
-                  isAlreadyPaidError
-                    ? 'bg-white text-brand-primary'
-                    : 'bg-surface-error-light text-brand-red'
+      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-0">
+        <div
+          ref={errorRef}
+          role="alert"
+          aria-labelledby="checkout-error-heading"
+          tabIndex={-1}
+          className={`bg-white border-[1.5px] ${
+            isAlreadyPaidError
+              ? 'border-accent-yellow border-t-4 border-t-brand-primary'
+              : 'border-border-default border-t-4 border-t-brand-red'
+          } rounded-[20px] shadow-[0_14px_38px_rgba(35,45,63,0.08)] overflow-hidden outline-none`}
+        >
+          <div className="p-6 sm:p-8 lg:p-10 flex flex-col sm:flex-row sm:items-start gap-5">
+            <div
+              className={`w-14 h-14 rounded-2xl border flex items-center justify-center flex-shrink-0 ${
+                isAlreadyPaidError
+                  ? 'bg-surface-brand border-accent-yellow text-brand-primary'
+                  : 'bg-[#FEF2F2] border-brand-red/15 text-brand-red'
+              }`}
+            >
+              {isAlreadyPaidError ? (
+                <svg
+                  aria-hidden="true"
+                  focusable="false"
+                  className="w-7 h-7"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2.5}
+                  viewBox="0 0 24 24"
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                </svg>
+              ) : (
+                <svg
+                  aria-hidden="true"
+                  focusable="false"
+                  className="w-7 h-7"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  viewBox="0 0 24 24"
+                >
+                  <circle cx="12" cy="12" r="9" />
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01" />
+                </svg>
+              )}
+            </div>
+
+            <div className="flex-1 min-w-0">
+              <p
+                className={`text-[11px] font-bold uppercase tracking-[0.09em] mb-1.5 m-0 ${
+                  isAlreadyPaidError ? 'text-brand-primary' : 'text-brand-red'
                 }`}
               >
-                {isAlreadyPaidError ? (
-                  <svg aria-hidden="true" focusable="false" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                  </svg>
-                ) : (
-                  <svg aria-hidden="true" focusable="false" className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
-                    <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-                  </svg>
-                )}
-              </div>
-              <div className="flex-1">
-                <h2
-                  id="checkout-error-heading"
-                  className={`text-[18px] font-black mb-2 ${
-                    isAlreadyPaidError ? 'text-ink' : 'text-brand-red'
-                  }`}
-                >
-                  {error.title}
-                </h2>
-                <p
-                  className={`text-[14px] ${guidance ? 'mb-2' : 'mb-4'} ${
-                    isAlreadyPaidError ? 'text-slate' : 'text-brand-red'
-                  }`}
-                >
-                  {error.message}
-                </p>
-                {guidance && (
-                  <p className="text-[13px] text-slate mb-4">{guidance}</p>
-                )}
-                {missingProduct ? (
-                  <button
-                    type="button"
-                    onClick={() => navigate('/book', { replace: true })}
-                    className="inline-block px-6 py-2 rounded-lg bg-brand-primary text-white text-[13px] font-black no-underline hover:opacity-90 transition"
+                {eyebrow}
+              </p>
+              <h2
+                id="checkout-error-heading"
+                className="text-[clamp(21px,2.5vw,26px)] font-bold leading-[1.2] text-ink mb-2.5 font-['Farro',sans-serif]"
+              >
+                {error.title}
+              </h2>
+              <p className="text-[15px] text-slate leading-[1.65] m-0">
+                {error.message}
+              </p>
+
+              {guidance && (
+                <div className="mt-4 rounded-[12px] bg-surface-subtle border border-border-subtle px-4 py-3 flex items-start gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex items-center justify-center w-[19px] h-[19px] flex-shrink-0 rounded-full bg-white border border-border-default text-slate text-[11px] font-black mt-0.5"
                   >
-                    Back to test selection
-                  </button>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => navigate('/dashboard', { replace: true })}
-                      className="inline-block px-6 py-2 rounded-lg bg-brand-primary text-white text-[13px] font-black no-underline hover:opacity-90 transition"
-                    >
-                      Go to Dashboard
-                    </button>
-                    <PaymentErrorActions
-                      kind={error.kind}
-                      reference={errorReference}
-                      showSupportLink={error.kind === 'duplicate-account'}
-                      className="flex flex-wrap items-center gap-3"
-                    />
-                  </div>
-                )}
-              </div>
+                    i
+                  </span>
+                  <p className="text-[13px] text-slate leading-[1.55] m-0">{guidance}</p>
+                </div>
+              )}
             </div>
+          </div>
+
+          <div className="px-6 sm:px-8 lg:px-10 py-4.5 border-t border-border-subtle bg-[#fcfcfb] flex flex-wrap items-center justify-between gap-3">
+            {missingProduct ? (
+              <button
+                type="button"
+                onClick={() => navigate('/book', { replace: true })}
+                className="inline-flex items-center justify-center min-h-[42px] px-5 py-2.5 rounded-[10px] bg-brand-primary text-white text-[13px] font-bold hover:bg-brand-primary-hover transition-colors cursor-pointer"
+              >
+                Back to test selection
+              </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => navigate('/dashboard', { replace: true })}
+                  className="inline-flex items-center justify-center min-h-[42px] px-5 py-2.5 rounded-[10px] bg-brand-primary text-white text-[13px] font-bold hover:bg-brand-primary-hover transition-colors cursor-pointer"
+                >
+                  Go to Dashboard
+                </button>
+                <PaymentErrorActions
+                  kind={error.kind}
+                  reference={errorReference}
+                  showSupportLink={error.kind === 'duplicate-account'}
+                  className="flex flex-wrap items-center gap-3"
+                />
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -425,9 +483,11 @@ export default function Checkout() {
   // Use selectedProduct state for pricing display
   if (!selectedProduct) {
     return (
-      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-4">
-        <div className="max-w-[600px]">
-          <p role="status" aria-live="polite" aria-busy="true" className="text-slate text-center py-8">Loading...</p>
+      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-0">
+        <div className="bg-white border-[1.5px] border-border-default rounded-[20px] py-12 px-6 text-center">
+          <p role="status" aria-live="polite" aria-busy="true" className="text-slate m-0">
+            Loading...
+          </p>
         </div>
       </div>
     );

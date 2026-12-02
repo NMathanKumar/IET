@@ -4,8 +4,9 @@ import { Modal } from '@components/common/Modal/Modal';
 import { _getLockCount } from '@components/common/Modal/scrollLock';
 
 afterEach(() => {
-  // Body overflow should always be released between tests.
+  // Body and document root overflow should always be released between tests.
   document.body.style.overflow = '';
+  document.documentElement.style.overflow = '';
 });
 
 describe('Modal', () => {
@@ -155,5 +156,44 @@ describe('Modal', () => {
     rerender(<Nested outer={false} inner={false} />); // close outer
     expect(_getLockCount()).toBe(0);
     expect(document.body.style.overflow).toBe('');
+    expect(document.documentElement.style.overflow).toBe('');
+  });
+
+  it('supports wide editorial variant with ariaLabelledBy and fixed viewport scroll lock across root and layout containers', () => {
+    const scrollContainer = document.createElement('div');
+    scrollContainer.setAttribute('data-modal-scroll-lock', 'true');
+    scrollContainer.style.overflow = 'auto';
+    document.body.appendChild(scrollContainer);
+
+    try {
+      const { unmount } = render(
+        <Modal
+          isOpen
+          onClose={() => {}}
+          ariaLabelledBy="custom-modal-heading"
+          size="wide"
+          variant="editorial"
+          contentClassName="flex flex-col p-0"
+        >
+          <h2 id="custom-modal-heading">Wide Editorial Dialog</h2>
+        </Modal>
+      );
+
+      const backdrop = screen.getByTestId('modal-backdrop');
+      const dialog = screen.getByRole('dialog');
+
+      expect(backdrop).toHaveClass('fixed', 'inset-0', 'h-[100dvh]', 'overscroll-none');
+      expect(dialog).toHaveClass('max-w-[820px]', 'rounded-[22px]');
+      expect(dialog).toHaveAccessibleName('Wide Editorial Dialog');
+      expect(document.documentElement.style.overflow).toBe('hidden');
+      expect(scrollContainer.style.overflow).toBe('hidden');
+
+      unmount();
+
+      expect(document.documentElement.style.overflow).toBe('');
+      expect(scrollContainer.style.overflow).toBe('auto');
+    } finally {
+      scrollContainer.remove();
+    }
   });
 });

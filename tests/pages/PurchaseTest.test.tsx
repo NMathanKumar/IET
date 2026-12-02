@@ -608,4 +608,36 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     expect(purchaseLink).toHaveAttribute('href', '/checkout');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+
+  it('renders the active-test modal with wide fixed editorial styling matching OnboardingModal and releases scroll lock when dismissed', async () => {
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({ status: EnrolmentStatus.IN_PROGRESS, testWindow: undefined }),
+    ]);
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/book']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    const dialog = await screen.findByRole('dialog', {
+      name: /you already have an active test/i,
+    });
+    const backdrop = screen.getByTestId('modal-backdrop');
+
+    expect(backdrop).toHaveClass('fixed', 'inset-0', 'h-[100dvh]', 'overscroll-none');
+    expect(dialog).toHaveClass('max-w-[820px]', 'rounded-[22px]', 'relative');
+    expect(document.body.style.overflow).toBe('hidden');
+    expect(document.documentElement.style.overflow).toBe('hidden');
+
+    fireEvent.click(screen.getByRole('button', { name: /buy another test/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(document.body.style.overflow).toBe('');
+    expect(document.documentElement.style.overflow).toBe('');
+
+    unmount();
+  });
 });
