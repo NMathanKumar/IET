@@ -21,7 +21,7 @@ export interface PaymentSession {
   checkoutSessionId: string; // Id of the checkout session at Stripe
   clientSecret: string; // Client secret of the Stripe embedded Checkout Session, for Stripe.js
   publishableKey: string; // Stripe publishable key, for Stripe.js
-  status: PaymentStatus; // Always PENDING after creation
+  status: PaymentStatus; // PENDING when created, or reused session's current status (PENDING | FAILED)
 }
 
 /**

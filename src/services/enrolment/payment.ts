@@ -22,18 +22,18 @@ export interface DeferredPaymentRecoveryResult {
 }
 
 /**
- * Start a Stripe payment session for an enrolment
+ * Start or resume a Stripe payment session for an unpaid enrolment.
  *
  * POST /test-takers/v1/me/enrolments/{enrolmentId}/payments
  *
- * Creates a Stripe embedded Checkout Session for the fee stored in the enrolment
- * snapshot and sets the payment to PENDING.
- * There is no request body. Every call starts a new checkout.
+ * Reuses the existing Stripe Embedded Checkout session when still open (up to 35 minutes),
+ * or creates a new checkout session when the previous session failed or expired.
+ * There is no request body.
  * The enrolment stays IN_PROGRESS before and after the payment.
  *
  * @param enrolmentId - The UUID of the enrolment to pay for
  * @returns Payment session with clientSecret and publishableKey for Stripe.js
- * @throws ApiError if validation fails (400), not authenticated (401), enrolment not found (404), or conflict (409)
+ * @throws ApiError if validation fails (400), not authenticated (401), enrolment not found (404), or conflict / already paid (409)
  */
 export async function createPaymentSession(
   enrolmentId: string

@@ -1,6 +1,7 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
 import OnboardingModal from '@pages/Onboarding/Onboarding';
+import { EnrolmentService } from '@services';
 
 // Mock the AppIcon component
 jest.mock('@components/AppIcon', () => ({
@@ -56,28 +57,45 @@ function renderModal(isOpen = true) {
   );
 }
 
+async function flushPendingTimersAndMicrotasks() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+async function renderOpenModal() {
+  const result = renderModal(true);
+  await screen.findByText(/Welcome, John/);
+  await flushPendingTimersAndMicrotasks();
+  return result;
+}
+
 describe('Onboarding Modal', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
   describe('Rendering', () => {
-    it('does not render when isOpen is false', () => {
+    it('does not render when isOpen is false', async () => {
       const { container } = render(
         <BrowserRouter>
           <OnboardingModal isOpen={false} onClose={mockOnClose} onExit={mockOnExit} />
         </BrowserRouter>
       );
       expect(container.querySelector('[role="dialog"]')).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(EnrolmentService.getTestTaker).toHaveBeenCalled();
+      });
+      await flushPendingTimersAndMicrotasks();
     });
 
-    it('renders modal when isOpen is true', () => {
-      renderModal();
+    it('renders modal when isOpen is true', async () => {
+      await renderOpenModal();
       expect(screen.getByRole('dialog')).toBeInTheDocument();
     });
 
     it('renders backdrop with correct attributes', async () => {
-      const { container } = renderModal();
+      const { container } = await renderOpenModal();
       await waitFor(() => {
         const backdrop = container.querySelector('[role="presentation"]');
         expect(backdrop).toBeInTheDocument();
@@ -86,7 +104,7 @@ describe('Onboarding Modal', () => {
     });
 
     it('renders close button (X)', async () => {
-      renderModal();
+      await renderOpenModal();
       await waitFor(() => {
         const closeButton = screen.getByLabelText('Close onboarding');
         expect(closeButton).toBeInTheDocument();
@@ -95,14 +113,14 @@ describe('Onboarding Modal', () => {
     });
 
     it('renders welcome message with user name', async () => {
-      renderModal();
+      await renderOpenModal();
       await waitFor(() => {
         expect(screen.getByText(/Welcome, John/)).toBeInTheDocument();
       });
     });
 
     it('renders step indicator "1 of 2"', async () => {
-      renderModal();
+      await renderOpenModal();
       await waitFor(() => {
         expect(screen.getByText(/1 of 2/)).toBeInTheDocument();
       });
@@ -110,37 +128,37 @@ describe('Onboarding Modal', () => {
   });
 
   describe('Step 1 Content', () => {
-    it('displays "Practice skills for free" title on first step', () => {
-      renderModal();
+    it('displays "Practice skills for free" title on first step', async () => {
+      await renderOpenModal();
       expect(screen.getByText('Practice skills for free')).toBeInTheDocument();
     });
 
-    it('displays step 1 description', () => {
-      renderModal();
+    it('displays step 1 description', async () => {
+      await renderOpenModal();
       expect(
         screen.getByText(/Try short practice tasks for Listening, Reading, Speaking and Writing/)
       ).toBeInTheDocument();
     });
 
-    it('displays step 1 detail with checkmark', () => {
-      renderModal();
+    it('displays step 1 detail with checkmark', async () => {
+      await renderOpenModal();
       expect(screen.getByText(/Practise at your own pace/)).toBeInTheDocument();
     });
 
-    it('renders "Start practising" button for step 1', () => {
-      renderModal();
+    it('renders "Start practising" button for step 1', async () => {
+      await renderOpenModal();
       expect(screen.getByText('Start practising')).toBeInTheDocument();
     });
 
-    it('renders practice icon on step 1', () => {
-      renderModal();
+    it('renders practice icon on step 1', async () => {
+      await renderOpenModal();
       expect(screen.getByTestId('app-icon-practice')).toBeInTheDocument();
     });
   });
 
   describe('Step Navigation - Next Button', () => {
-    it('renders Next button on first step', () => {
-      renderModal();
+    it('renders Next button on first step', async () => {
+      await renderOpenModal();
       const buttons = screen.getAllByRole('button');
       const nextButton = buttons.find((btn) => btn.textContent?.includes('Next'));
       expect(nextButton).toBeInTheDocument();
@@ -186,8 +204,8 @@ describe('Onboarding Modal', () => {
   });
 
   describe('Step Navigation - Back Button', () => {
-    it('does not show Back button on first step', () => {
-      renderModal();
+    it('does not show Back button on first step', async () => {
+      await renderOpenModal();
       const buttons = screen.getAllByRole('button');
       const backButton = buttons.find((btn) => btn.textContent?.includes('Back'));
       expect(backButton).toBeUndefined();
@@ -281,8 +299,8 @@ describe('Onboarding Modal', () => {
   });
 
   describe('Progress Dots', () => {
-    it('renders two progress dots', () => {
-      renderModal();
+    it('renders two progress dots', async () => {
+      await renderOpenModal();
       const dots = screen.getAllByRole('button').filter((btn) => {
         const ariaLabel = btn.getAttribute('aria-label');
         return ariaLabel?.includes('Go to step');
@@ -290,8 +308,8 @@ describe('Onboarding Modal', () => {
       expect(dots.length).toBe(2);
     });
 
-    it('marks first dot as active on step 1', () => {
-      renderModal();
+    it('marks first dot as active on step 1', async () => {
+      await renderOpenModal();
       const dots = screen.getAllByRole('button').filter((btn) => {
         const ariaLabel = btn.getAttribute('aria-label');
         return ariaLabel?.includes('Go to step');
@@ -431,42 +449,34 @@ describe('Onboarding Modal', () => {
   });
 
   describe('ARIA Attributes', () => {
-    it('has dialog role', () => {
-      renderModal();
+    it('has dialog role', async () => {
+      await renderOpenModal();
       const dialog = screen.getByRole('dialog');
       expect(dialog).toHaveAttribute('role', 'dialog');
     });
 
-    it('has aria-modal="true"', () => {
-      renderModal();
+    it('has aria-modal="true"', async () => {
+      await renderOpenModal();
       const dialog = screen.getByRole('dialog');
       expect(dialog).toHaveAttribute('aria-modal', 'true');
     });
 
-    it('has aria-labelledby pointing to title', () => {
-      renderModal();
+    it('has aria-labelledby pointing to title', async () => {
+      await renderOpenModal();
       const dialog = screen.getByRole('dialog');
       expect(dialog).toHaveAttribute('aria-labelledby', 'onboarding-title');
     });
 
-    it('title has correct id', () => {
-      renderModal();
+    it('title has correct id', async () => {
+      await renderOpenModal();
       const title = screen.getByText('Practice skills for free').closest('h1');
       expect(title).toHaveAttribute('id', 'onboarding-title');
     });
   });
 
   describe('Modal State', () => {
-    it('does not render when hasExited is true', () => {
-      const { container } = render(
-        <BrowserRouter>
-          <OnboardingModal
-            isOpen={true}
-            onClose={mockOnClose}
-            onExit={mockOnExit}
-          />
-        </BrowserRouter>
-      );
+    it('does not render when hasExited is true', async () => {
+      const { container } = await renderOpenModal();
 
       expect(container.querySelector('[role="dialog"]')).toBeInTheDocument();
 
@@ -475,7 +485,29 @@ describe('Onboarding Modal', () => {
       fireEvent.click(closeButton);
 
       // After exit, modal should be hidden
-      expect(container.querySelector('[role="dialog"]')).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(container.querySelector('[role="dialog"]')).not.toBeInTheDocument();
+      });
+    });
+
+    it('keeps OnboardingModal fixed above navigation with card-relative close positioning and viewport scroll lock', async () => {
+      const { container } = await renderOpenModal();
+
+      const dialog = screen.getByRole('dialog');
+      const backdrop = container.querySelector('[role="presentation"]');
+
+      expect(backdrop).toHaveClass('fixed', 'inset-0', 'z-[1040]', 'overscroll-none');
+      expect(dialog).toHaveClass('fixed', 'inset-0', 'h-[100dvh]', 'z-[1050]', 'overscroll-none');
+      expect(dialog.firstElementChild).toHaveClass('relative', 'max-w-[820px]', 'overscroll-contain');
+      expect(document.body.style.overflow).toBe('hidden');
+      expect(document.documentElement.style.overflow).toBe('hidden');
+
+      fireEvent.click(screen.getByLabelText('Close onboarding'));
+
+      await waitFor(() => {
+        expect(document.body.style.overflow).toBe('');
+        expect(document.documentElement.style.overflow).toBe('');
+      });
     });
   });
 });

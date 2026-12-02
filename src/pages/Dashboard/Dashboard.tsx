@@ -4,23 +4,26 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { hasSeenGuide, markGuideSeen } from '@utils/onboarding';
 import { isCheckInComplete as isLocalCheckInComplete, startCheckIn } from '@utils/checkIn';
 import { EnrolmentService } from '@services';
-import type {
-  TestTakerResponse,
-  Enrolment,
-  DeferredPaymentRecoveryResult,
-} from '@services/enrolment';
+import type { TestTakerResponse, Enrolment } from '@services/enrolment';
 import AppIcon from '@components/AppIcon';
 import { Alert } from '@components/common/Alert';
 import { Button } from '@components/common/Button';
+import PaymentErrorActions from '@components/PaymentErrorActions';
 import PaymentFailureCard from '@components/PaymentFailureCard';
 import {
+  PENDING_ENROLMENT_KEY,
   buildSupportMailtoHref,
   formatDisplayDate,
   formatRemainingDaysLabel,
+  getPaymentErrorGuidance,
   getTestWindowStatus,
   isPaymentCompleted,
+  isRetryDisabledForError,
   mapPaymentApiError,
   resolveLastAttemptDate,
+  resolveSafeExternalTestUrl,
+  toCheckoutProduct,
+  type PaymentUiError,
 } from '@utils/paymentErrors';
 import OnboardingModal from '../Onboarding/Onboarding';
 
@@ -44,6 +47,12 @@ function formatDayMonth(value: Date | string | null | undefined): string | null 
   return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
+interface DashboardStepAction {
+  to: string;
+  label: string;
+  external?: boolean;
+}
+
 interface DashboardStep {
   number: number;
   title: string;
@@ -51,15 +60,25 @@ interface DashboardStep {
   done: boolean;
   doneLabel: string;
   lockedHint: string;
-  action: { to: string; label: string };
+  action?: DashboardStepAction;
+  secondaryAction?: { to: string; label: string };
 }
 
-/** The deadline-ordered active tests: paid, not taken, test window open. */
-function getActiveEnrolmentsByDeadline(enrolments: Enrolment[]): Enrolment[] {
+interface ConfirmationStatusNotice {
+  id: string;
+  title: string;
+  description: string;
+}
+
+/** The deadline-ordered active tests: paid, not taken, and not expired or invalid. */
+function getActiveEnrolmentsByDeadline(
+  enrolments: Enrolment[],
+  now: Date = new Date()
+): Enrolment[] {
   return enrolments
     .map((enrolment) => ({
       enrolment,
-      window: getTestWindowStatus(enrolment.testWindow?.closesOn, enrolment.enrolmentDateTime),
+      window: getTestWindowStatus(enrolment.testWindow, enrolment.status, now),
     }))
     .filter(
       ({ enrolment, window }) =>
@@ -69,13 +88,21 @@ function getActiveEnrolmentsByDeadline(enrolments: Enrolment[]): Enrolment[] {
         !window.hasInvalidOrMissingExpiry
     )
     .sort((a, b) => {
-      const byDeadline =
-        (a.window.closeDate?.getTime() ?? 0) - (b.window.closeDate?.getTime() ?? 0);
-      if (byDeadline !== 0) return byDeadline;
-      return (
-        (Date.parse(a.enrolment.enrolmentDateTime) || 0) -
-        (Date.parse(b.enrolment.enrolmentDateTime) || 0)
-      );
+      // Opened deadlines sort soonest-first; paid tests awaiting testWindow sort after them.
+      const closeA = a.window.closeDate?.getTime() ?? Number.POSITIVE_INFINITY;
+      const closeB = b.window.closeDate?.getTime() ?? Number.POSITIVE_INFINITY;
+      if (closeA !== closeB) {
+        return closeA < closeB ? -1 : 1;
+      }
+      const anchorA =
+        Date.parse(a.enrolment.enrolmentDateTime) ||
+        Date.parse(a.enrolment.payment?.receivedOn ?? '') ||
+        0;
+      const anchorB =
+        Date.parse(b.enrolment.enrolmentDateTime) ||
+        Date.parse(b.enrolment.payment?.receivedOn ?? '') ||
+        0;
+      return anchorA - anchorB;
     })
     .map(({ enrolment }) => enrolment);
 }
@@ -88,26 +115,61 @@ export default function Dashboard() {
   const [_profileLoading, _setProfileLoading] = useState(false);
   const [_profileError, _setProfileError] = useState<string | null>(null);
   const [enrolmentsLoading, setEnrolmentsLoading] = useState(true);
-  const [_enrolmentsError, _setEnrolmentsError] = useState<string | null>(null);
+  const [enrolmentsError, setEnrolmentsError] = useState<PaymentUiError | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [onboardingLoading, setOnboardingLoading] = useState(true);
-  const [recoveryNotices, setRecoveryNotices] = useState<
-    Record<string, DeferredPaymentRecoveryResult>
+  const [pendingRecoveryErrors, setPendingRecoveryErrors] = useState<
+    Record<string, PaymentUiError>
   >({});
+  const [accountLimitReached, setAccountLimitReached] = useState(false);
+  const [paidRecoveryBanner, setPaidRecoveryBanner] = useState<string | null>(null);
   const [activeRecoveryId, setActiveRecoveryId] = useState<string | null>(null);
   // Secondary active tests whose steps the user expanded with "View steps"
   const [expandedTestIds, setExpandedTestIds] = useState<string[]>([]);
 
   // Card highlighted after "Go to this test" in the expiry warning
   const [highlightedTestId, setHighlightedTestId] = useState<string | null>(null);
-  const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(
-    () => () => {
-      if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
-    },
-    []
+  const [lastPendingErrorEnrolmentId, setLastPendingErrorEnrolmentId] = useState<string | null>(
+    null
   );
+  const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const enrolmentsErrorRef = useRef<HTMLDivElement>(null);
+  const paidBannerRef = useRef<HTMLDivElement>(null);
+  const pendingErrorRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const pendingInFlightRef = useRef<Set<string>>(new Set());
+  const refetchInFlightRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
+    };
+  }, []);
+
+  const isOnboardingOpen = showOnboarding && !onboardingLoading;
+
+  useEffect(() => {
+    if (enrolmentsError && !isOnboardingOpen) {
+      enrolmentsErrorRef.current?.focus();
+    } else if (paidRecoveryBanner && !isOnboardingOpen) {
+      paidBannerRef.current?.focus();
+    } else if (
+      lastPendingErrorEnrolmentId &&
+      pendingRecoveryErrors[lastPendingErrorEnrolmentId] &&
+      !isOnboardingOpen
+    ) {
+      pendingErrorRefs.current.get(lastPendingErrorEnrolmentId)?.focus();
+      setLastPendingErrorEnrolmentId(null);
+    }
+  }, [
+    enrolmentsError,
+    paidRecoveryBanner,
+    lastPendingErrorEnrolmentId,
+    pendingRecoveryErrors,
+    isOnboardingOpen,
+  ]);
 
   const goToTestCard = (enrolmentId: string) => {
     const card = document.getElementById(getTestCardId(enrolmentId));
@@ -129,17 +191,29 @@ export default function Dashboard() {
   };
 
   const refetchEnrolments = async () => {
+    if (refetchInFlightRef.current) {
+      return;
+    }
+
+    refetchInFlightRef.current = true;
     setEnrolmentsLoading(true);
-    _setEnrolmentsError(null);
+    setEnrolmentsError(null);
 
     try {
       const data = await EnrolmentService.getEnrolments();
-      setEnrolments(data || []);
+      if (isMountedRef.current) {
+        setEnrolments(data || []);
+      }
     } catch (error) {
-      _setEnrolmentsError(mapPaymentApiError(error).message);
-      setEnrolments([]);
+      if (isMountedRef.current) {
+        setEnrolmentsError(mapPaymentApiError(error));
+        setEnrolments([]);
+      }
     } finally {
-      setEnrolmentsLoading(false);
+      refetchInFlightRef.current = false;
+      if (isMountedRef.current) {
+        setEnrolmentsLoading(false);
+      }
     }
   };
 
@@ -179,13 +253,13 @@ export default function Dashboard() {
       }
 
       setEnrolmentsLoading(true);
-      _setEnrolmentsError(null);
+      setEnrolmentsError(null);
 
       try {
         const data = await EnrolmentService.getEnrolments();
         setEnrolments(data || []);
       } catch (error) {
-        _setEnrolmentsError(mapPaymentApiError(error).message);
+        setEnrolmentsError(mapPaymentApiError(error));
         setEnrolments([]);
       } finally {
         setEnrolmentsLoading(false);
@@ -218,17 +292,109 @@ export default function Dashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile]);
 
-  const handlePendingAction = async (enrolmentId: string) => {
-    if (activeRecoveryId === enrolmentId) {
+  const handleAlreadyPaidRecovery = async (enrolmentId: string): Promise<boolean> => {
+    if (sessionStorage.getItem(PENDING_ENROLMENT_KEY) === enrolmentId) {
+      sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
+    }
+
+    try {
+      const refreshed = (await EnrolmentService.getEnrolments()) || [];
+      if (!isMountedRef.current) {
+        return false;
+      }
+
+      setEnrolments(refreshed);
+      const refreshedEnrolment = refreshed.find((e) => e.id === enrolmentId);
+      if (refreshedEnrolment && isPaymentCompleted(refreshedEnrolment)) {
+        setPendingRecoveryErrors((prev) => {
+          const next = { ...prev };
+          delete next[enrolmentId];
+          return next;
+        });
+        setPaidRecoveryBanner(
+          'Your payment for this test has already been confirmed. No duplicate charge or new enrolment was created.'
+        );
+        return true;
+      }
+    } catch {
+      if (!isMountedRef.current) {
+        return false;
+      }
+    }
+
+    return false;
+  };
+
+  const handlePendingAction = async (enrolment: Enrolment) => {
+    if (
+      pendingInFlightRef.current.has(enrolment.id) ||
+      activeRecoveryId === enrolment.id ||
+      accountLimitReached ||
+      isRetryDisabledForError(pendingRecoveryErrors[enrolment.id])
+    ) {
       return;
     }
 
-    setActiveRecoveryId(enrolmentId);
+    pendingInFlightRef.current.add(enrolment.id);
+    setActiveRecoveryId(enrolment.id);
+    setLastPendingErrorEnrolmentId((current) => (current === enrolment.id ? null : current));
+    setPendingRecoveryErrors((prev) => {
+      const next = { ...prev };
+      delete next[enrolment.id];
+      return next;
+    });
+
     try {
-      const result = await EnrolmentService.resumePendingPayment(enrolmentId);
-      setRecoveryNotices((prev) => ({ ...prev, [enrolmentId]: result }));
+      const session = await EnrolmentService.createPaymentSession(enrolment.id);
+      if (!isMountedRef.current) {
+        return;
+      }
+
+      if (!session?.clientSecret || !session?.publishableKey) {
+        setPendingRecoveryErrors((prev) => ({
+          ...prev,
+          [enrolment.id]: mapPaymentApiError(null),
+        }));
+        setLastPendingErrorEnrolmentId(enrolment.id);
+        return;
+      }
+
+      const targetEnrolmentId = session.enrolmentId || enrolment.id;
+      sessionStorage.setItem(PENDING_ENROLMENT_KEY, targetEnrolmentId);
+      navigate('/checkout', {
+        state: {
+          enrolmentId: targetEnrolmentId,
+          paymentSession: session,
+          product: toCheckoutProduct(enrolment.product, enrolment.payment),
+          isRecovery: true,
+        },
+      });
+    } catch (err) {
+      if (!isMountedRef.current) {
+        return;
+      }
+
+      const mapped = mapPaymentApiError(err);
+      if (mapped.kind === 'already-paid') {
+        const confirmed = await handleAlreadyPaidRecovery(enrolment.id);
+        if (confirmed || !isMountedRef.current) {
+          return;
+        }
+      }
+      if (mapped.kind === 'purchase-limit') {
+        setAccountLimitReached(true);
+      }
+
+      setPendingRecoveryErrors((prev) => ({
+        ...prev,
+        [enrolment.id]: mapped,
+      }));
+      setLastPendingErrorEnrolmentId(enrolment.id);
     } finally {
-      setActiveRecoveryId(null);
+      pendingInFlightRef.current.delete(enrolment.id);
+      if (isMountedRef.current) {
+        setActiveRecoveryId((current) => (current === enrolment.id ? null : current));
+      }
     }
   };
 
@@ -240,15 +406,21 @@ export default function Dashboard() {
   // Show loading skeleton while enrolments are being fetched
   if (enrolmentsLoading) {
     return (
-      <div className="max-w-[900px] mx-auto pb-12">
+      <div
+        role="status"
+        aria-live="polite"
+        aria-busy="true"
+        className="max-w-[900px] mx-auto pb-12"
+      >
+        <span className="sr-only">Loading your dashboard...</span>
         {/* Welcome Section Skeleton */}
-        <div className="mb-8">
+        <div aria-hidden="true" className="mb-8">
           <div className="h-8 bg-surface-light rounded-lg mb-2 w-48"></div>
           <div className="h-4 bg-surface-light rounded-lg w-96"></div>
         </div>
 
         {/* Enrolments Skeleton */}
-        <div className="flex flex-col gap-3 mb-5">
+        <div aria-hidden="true" className="flex flex-col gap-3 mb-5">
           {[1, 2].map((i) => (
             <div
               key={i}
@@ -271,8 +443,11 @@ export default function Dashboard() {
   // Determine if user is new (no enrolments)
   const isNewUser = enrolments.length === 0;
 
+  // Use one evaluation timestamp across this render so card state and sorting agree at boundary ms.
+  const renderNow = new Date();
+
   // Active tests first, soonest deadline first; taken, expired and payment-state cards keep the API order below.
-  const activeEnrolments = getActiveEnrolmentsByDeadline(enrolments);
+  const activeEnrolments = getActiveEnrolmentsByDeadline(enrolments, renderNow);
   const activeEnrolmentIds = activeEnrolments.map((enrolment) => enrolment.id);
   const orderedEnrolments = [
     ...activeEnrolments,
@@ -295,30 +470,61 @@ export default function Dashboard() {
   // TODO: hide for tests in progress or awaiting results once the API has those states.
   const warningEnrolment = activeEnrolments[0];
   const warningWindow = warningEnrolment
-    ? getTestWindowStatus(warningEnrolment.testWindow?.closesOn, warningEnrolment.enrolmentDateTime)
+    ? getTestWindowStatus(warningEnrolment.testWindow, warningEnrolment.status, renderNow)
+    : null;
+  const warningPurchaseDayMonth = warningEnrolment
+    ? formatDayMonth(warningEnrolment.enrolmentDateTime) ??
+      formatDayMonth(warningEnrolment.payment?.receivedOn)
     : null;
   const showExpiryWarning =
     !!warningEnrolment &&
-    !!warningWindow?.closeDate &&
+    !!warningWindow?.isOpened &&
+    !!warningWindow.closeDate &&
     warningWindow.daysLeft > 0 &&
     warningWindow.daysLeft <= EXPIRY_WARNING_DAYS;
   const nextActiveEnrolment = activeEnrolments[1];
-  const otherTestCloseLabel = nextActiveEnrolment
-    ? formatDayMonth(
-        getTestWindowStatus(
-          nextActiveEnrolment.testWindow?.closesOn,
-          nextActiveEnrolment.enrolmentDateTime
-        ).closeDate
+  const nextActiveWindow = nextActiveEnrolment
+    ? getTestWindowStatus(
+        nextActiveEnrolment.testWindow,
+        nextActiveEnrolment.status,
+        renderNow
       )
     : null;
+  const otherTestCloseLabel =
+    nextActiveWindow?.isOpened && nextActiveWindow.closeDate
+      ? formatDayMonth(nextActiveWindow.closeDate)
+      : null;
 
   const renderStepTracker = (
     enrolmentId: string,
     steps: DashboardStep[],
     activeStep: number,
-    trackerId?: string
+    trackerId?: string,
+    confirmationNotice?: ConfirmationStatusNotice
   ) => (
     <div id={trackerId}>
+      {confirmationNotice && (
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5 p-4 mt-5 bg-surface-light border border-border-default rounded-md">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-text-primary mb-1">
+              {confirmationNotice.title}
+            </p>
+            <p id={confirmationNotice.id} className="text-xs text-text-secondary mb-0">
+              {confirmationNotice.description}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="medium"
+            aria-describedby={confirmationNotice.id}
+            className="shrink-0 whitespace-nowrap self-start sm:self-center"
+            onClick={() => void refetchEnrolments()}
+          >
+            Refresh status
+          </Button>
+        </div>
+      )}
       <ol className="list-none m-0 p-0 pt-6">
         {steps.map((step, index) => {
           const isActive = activeStep === step.number;
@@ -338,7 +544,14 @@ export default function Dashboard() {
                 className={`flex items-center justify-center size-9 shrink-0 rounded-full border text-sm font-semibold leading-5 ${badgeClass}`}
               >
                 {step.done ? (
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-label="Completed">
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-label={step.doneLabel ? undefined : 'Completed'}
+                    aria-hidden={step.doneLabel ? true : undefined}
+                  >
                     <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
                   </svg>
                 ) : (
@@ -364,15 +577,28 @@ export default function Dashboard() {
                   </p>
                 </div>
 
-                {isActive && (
-                  <Link
-                    to={step.action.to}
-                    onClick={step.number === 1 ? () => startCheckIn(enrolmentId) : undefined}
-                    className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 transition-colors hover:bg-brand-primary-hover"
-                  >
-                    {step.action.label}
-                  </Link>
-                )}
+                {isActive &&
+                  step.action &&
+                  (step.action.external ? (
+                    <a
+                      href={step.action.to}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1 min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 transition-colors hover:bg-brand-primary-hover"
+                    >
+                      {step.action.label}
+                      <span className="sr-only"> (opens in a new tab)</span>
+                      <span aria-hidden="true"> →</span>
+                    </a>
+                  ) : (
+                    <Link
+                      to={step.action.to}
+                      onClick={step.number === 1 ? () => startCheckIn(enrolmentId) : undefined}
+                      className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 transition-colors hover:bg-brand-primary-hover"
+                    >
+                      {step.action.label}
+                    </Link>
+                  ))}
                 {step.done && step.doneLabel && (
                   <span className="inline-flex items-center gap-1 text-sm font-semibold text-success leading-5 whitespace-nowrap shrink-0">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -381,7 +607,15 @@ export default function Dashboard() {
                     {step.doneLabel}
                   </span>
                 )}
-                {!isActive && !step.done && step.lockedHint && (
+                {!isActive && !step.done && step.secondaryAction && (
+                  <Link
+                    to={step.secondaryAction.to}
+                    className="inline-flex items-center justify-center min-h-11 px-4 py-2 rounded-lg border border-border-default bg-white text-brand-primary text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 hover:border-brand-primary transition-colors"
+                  >
+                    {step.secondaryAction.label}
+                  </Link>
+                )}
+                {!isActive && !step.done && !step.secondaryAction && step.lockedHint && (
                   <span className="text-sm text-text-secondary leading-5 whitespace-nowrap shrink-0">
                     {step.lockedHint}
                   </span>
@@ -391,7 +625,7 @@ export default function Dashboard() {
                     to="/results"
                     className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 transition-colors hover:bg-brand-primary-hover"
                   >
-                    View results →
+                    View results <span aria-hidden="true">→</span>
                   </Link>
                 )}
               </div>
@@ -405,7 +639,7 @@ export default function Dashboard() {
         <a href="#" className="inline-flex items-center min-h-11 font-semibold text-brand-primary-active underline">
           What to expect on test day
         </a>
-        <span className="text-text-primary">·</span>
+        <span className="text-text-primary" aria-hidden="true">·</span>
         <a href="#" className="inline-flex items-center min-h-11 font-semibold text-brand-primary-active underline">
           Get help
         </a>
@@ -427,34 +661,56 @@ export default function Dashboard() {
         onClose={() => setShowOnboarding(false)}
         onExit={markGuideSeen}
       />
-      {_enrolmentsError ? (
-          // ERROR STATE
-          <div className="max-w-[900px] mx-auto pb-12">
-            <div className="bg-surface-error-light border-2 border-surface-error-light rounded-2xl p-6 md:p-8">
-              <div className="flex items-start gap-4">
-                <div className="w-12 h-12 rounded-xl bg-surface-error-light flex items-center justify-center flex-shrink-0 text-brand-red">
-                  <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
-                    <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-                  </svg>
-                </div>
-                <div className="flex-1">
-                  <h2 className="text-[18px] font-black text-brand-red mb-2">
-                    Unable to load your dashboard
-                  </h2>
-                  <p className="text-[14px] text-brand-red mb-4">
-                    {_enrolmentsError}
-                  </p>
-                  <button
-                    onClick={() => refetchEnrolments()}
-                    className="inline-block px-6 py-2 rounded-lg bg-brand-red text-white text-[13px] font-black no-underline hover:bg-brand-red-hover transition"
-                  >
-                    Try again
-                  </button>
+      {enrolmentsError ? (() => {
+          const enrolmentsErrorGuidance = getPaymentErrorGuidance(enrolmentsError);
+          return (
+            // ERROR STATE
+            <div className="max-w-[900px] mx-auto pb-12">
+              <div
+                ref={enrolmentsErrorRef}
+                role="alert"
+                aria-labelledby="dashboard-enrolments-error-heading"
+                tabIndex={-1}
+                className="bg-surface-error-light border-2 border-surface-error-light rounded-2xl p-6 md:p-8 outline-none"
+              >
+                <div className="flex items-start gap-4">
+                  <div className="w-12 h-12 rounded-xl bg-surface-error-light flex items-center justify-center flex-shrink-0 text-brand-red">
+                    <svg aria-hidden="true" focusable="false" className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
+                      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
+                    </svg>
+                  </div>
+                  <div className="flex-1">
+                    <h2 id="dashboard-enrolments-error-heading" className="text-[18px] font-black text-brand-red mb-2">
+                      Unable to load your dashboard
+                    </h2>
+                    <p className={`text-[14px] text-brand-red ${enrolmentsErrorGuidance ? 'mb-2' : 'mb-4'}`}>
+                      {enrolmentsError.message}
+                    </p>
+                    {enrolmentsErrorGuidance && (
+                      <p className="text-[13px] text-slate mb-4">{enrolmentsErrorGuidance}</p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-3">
+                      {!isRetryDisabledForError(enrolmentsError) && (
+                        <button
+                          type="button"
+                          onClick={() => refetchEnrolments()}
+                          className="inline-block px-6 py-2 rounded-lg bg-brand-red text-white text-[13px] font-black no-underline hover:bg-brand-red-hover transition"
+                        >
+                          Try again
+                        </button>
+                      )}
+                      <PaymentErrorActions
+                        kind={enrolmentsError.kind}
+                        showSupportLink={enrolmentsError.kind === 'duplicate-account'}
+                        className="flex flex-wrap items-center gap-3"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        ) : isNewUser ? (
+          );
+        })() : isNewUser ? (
           // NEW USER DASHBOARD
           <div className="max-w-[900px] mx-auto pb-12">
             {/* Welcome Section */}
@@ -534,13 +790,30 @@ export default function Dashboard() {
               </p>
             </div>
 
+            {/* Paid confirmation after 409 refresh */}
+            {paidRecoveryBanner && (
+              <div ref={paidBannerRef} tabIndex={-1} className="mb-4 outline-none">
+                <Alert variant="success" title="Payment already completed" closeable={false}>
+                  {paidRecoveryBanner}
+                </Alert>
+              </div>
+            )}
+
             {/* Expiry warning (soonest-expiring active test, 7 days or fewer left) */}
             {showExpiryWarning && warningEnrolment && warningWindow && (
-              <Alert variant="warning" closeable={false} className="mb-4">
+              <Alert
+                variant="warning"
+                role="region"
+                aria-label="Test expiry notice"
+                closeable={false}
+                className="mb-4"
+              >
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5">
                   <p className="m-0 flex-1 min-w-0">
                     <strong>
-                      Your test from {formatDayMonth(warningEnrolment.enrolmentDateTime)} expires in{' '}
+                      {warningPurchaseDayMonth
+                        ? `Your test from ${warningPurchaseDayMonth} expires in `
+                        : 'Your test expires in '}
                       {warningWindow.daysLeft === 1 ? '1 day' : `${warningWindow.daysLeft} days`}.
                     </strong>{' '}
                     Take it by {formatDisplayDate(warningWindow.closeDate)} or it can&apos;t be used.
@@ -589,13 +862,14 @@ export default function Dashboard() {
                     isLocalCheckInComplete(enrolment.id));
                 const testCompleted = isPaid && enrolment.status === 'COMPLETED';
 
-                // Resolve 21-day test window without inventing an expiry from login time.
+                // Use only the backend-opened testWindow; never invent a start/close date on payment alone.
                 const {
                   closeDate: windowCloseDate,
                   daysLeft,
+                  isOpened: isTestWindowOpened,
                   isExpired: isWindowExpired,
                   hasInvalidOrMissingExpiry,
-                } = getTestWindowStatus(enrolment.testWindow?.closesOn, enrolment.enrolmentDateTime);
+                } = getTestWindowStatus(enrolment.testWindow, enrolment.status, renderNow);
 
                 // Completed enrolments are kept separate from expired untaken enrolments.
                 const isTestExpired = isPaid && !testCompleted && isWindowExpired;
@@ -610,10 +884,50 @@ export default function Dashboard() {
                 const step2Done = testCompleted;
                 const step3Done = testCompleted;
                 const stepsCompleted = [step1Done, step2Done, step3Done].filter(Boolean).length;
-                // First incomplete step is the active one (0 = all done)
-                const activeStep = !step1Done ? 1 : !step2Done ? 2 : !step3Done ? 3 : 0;
 
-                const steps = [
+                const safeTestLaunchUrl = resolveSafeExternalTestUrl(
+                  enrolment.acknowledgement?.testUrl
+                );
+                const isConfirmedByPlatform = isPaid && enrolment.status === 'CONFIRMED';
+                const isAwaitingPlatformConfirmation =
+                  isPaidAndActive && enrolment.status === 'IN_PROGRESS';
+                const hasConfirmedLaunch =
+                  isPaidAndActive && isConfirmedByPlatform && Boolean(safeTestLaunchUrl);
+                const isConfirmedLaunchPending =
+                  isPaidAndActive && isConfirmedByPlatform && !safeTestLaunchUrl;
+                const confirmationNotice: ConfirmationStatusNotice | undefined =
+                  isAwaitingPlatformConfirmation
+                    ? {
+                        id: `confirmation-status-desc-${enrolment.id}`,
+                        title: 'Confirming your test registration',
+                        description: !isTestWindowOpened
+                          ? "Your payment is complete. We're waiting for confirmation from the testing platform before your test link is ready and your 21-day test window opens. You can finish your ID check and computer setup now."
+                          : "Your payment is complete. We're waiting for confirmation from the testing platform before your test link is ready. You can finish your ID check and computer setup now.",
+                      }
+                    : isConfirmedLaunchPending
+                      ? {
+                          id: `confirmation-status-desc-${enrolment.id}`,
+                          title: 'Preparing your test launch link',
+                          description:
+                            'Your registration is confirmed, and your test launch link is still being prepared. You can prepare your computer while this finishes.',
+                        }
+                      : undefined;
+
+                // First incomplete step is the active one (0 = all done). Once platform confirmation
+                // provides a valid launch URL, step 3 becomes active while step 2 remains accessible.
+                const activeStep = !step1Done
+                  ? 1
+                  : hasConfirmedLaunch
+                    ? step3Done
+                      ? 0
+                      : 3
+                    : !step2Done
+                      ? 2
+                      : !step3Done
+                        ? 3
+                        : 0;
+
+                const steps: DashboardStep[] = [
                   {
                     number: 1,
                     title: 'Verify your ID',
@@ -631,23 +945,38 @@ export default function Dashboard() {
                       'About 10 minutes. Review the equipment requirements and run a system check before test day.',
                     done: step2Done,
                     doneLabel: 'Computer ready',
-                    lockedHint: 'After step 1',
-                    action: { to: '/test-prepare', label: 'Get computer ready' },
+                    lockedHint: hasConfirmedLaunch ? '' : 'After step 1',
+                    action: hasConfirmedLaunch
+                      ? undefined
+                      : { to: '/test-prepare', label: 'Get computer ready' },
+                    secondaryAction: hasConfirmedLaunch
+                      ? { to: '/test-prepare', label: 'Get computer ready' }
+                      : undefined,
                   },
                   {
                     number: 3,
                     title: 'Take your test',
-                    description:
-                      'Up to 80 minutes, plus about 10 minutes of security checks. Find a quiet room.',
+                    description: hasConfirmedLaunch
+                      ? 'Up to 80 minutes, plus about 10 minutes of security checks. Find a quiet room. Opens the testing platform in a new tab.'
+                      : 'Up to 80 minutes, plus about 10 minutes of security checks. Find a quiet room.',
                     done: step3Done,
                     doneLabel: '', // Step 3 shows "View results" instead
-                    lockedHint: step1Done ? 'Unlocks after step 2' : 'Unlocks after steps 1 and 2',
-                    action: { to: '/check-in/start', label: 'Start test' },
+                    lockedHint: isAwaitingPlatformConfirmation
+                      ? 'Awaiting test confirmation'
+                      : step1Done
+                        ? 'Unlocks after step 2'
+                        : 'Unlocks after steps 1 and 2',
+                    action:
+                      hasConfirmedLaunch && safeTestLaunchUrl
+                        ? { to: safeTestLaunchUrl, label: 'Start test', external: true }
+                        : undefined,
                   },
                 ];
 
-                const recoveryNotice = recoveryNotices[enrolment.id];
-                const purchaseDateLabel = formatDisplayDate(enrolment.enrolmentDateTime);
+                const pendingError = pendingRecoveryErrors[enrolment.id];
+                const purchaseDateLabel =
+                  formatDisplayDate(enrolment.enrolmentDateTime) ??
+                  formatDisplayDate(enrolment.payment?.receivedOn);
                 const windowCloseLabel = formatDisplayDate(windowCloseDate);
                 const lastAttemptDate = resolveLastAttemptDate(
                   enrolment.payment,
@@ -682,12 +1011,15 @@ export default function Dashboard() {
                 if (activeIndex >= 1) {
                   const isExpanded = expandedTestIds.includes(enrolment.id);
                   const trackerId = `test-steps-${enrolment.id}`;
+                  const secondaryTitleId = `secondary-test-title-${enrolment.id}`;
                   const queueOrdinal = QUEUE_ORDINALS[activeIndex - 1];
                   const queueBadge = queueOrdinal
                     ? `After your ${queueOrdinal} test`
                     : `After test ${activeIndex}`;
                   const progressSummary = step1Done
-                    ? 'ID verified · only step 3 left once your computer is ready'
+                    ? hasConfirmedLaunch
+                      ? 'ID verified · ready to start test'
+                      : 'ID verified · only step 3 left once your computer is ready'
                     : `${stepsCompleted} of 3 steps done`;
 
                   return (
@@ -697,7 +1029,10 @@ export default function Dashboard() {
                         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
-                              <h3 className="text-base font-bold text-text-primary leading-6">
+                              <h3
+                                id={secondaryTitleId}
+                                className="text-base font-bold text-text-primary leading-6"
+                              >
                                 {enrolment.product?.name || TEST_DISPLAY_NAME}
                               </h3>
                               <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-surface-light text-text-secondary text-[10px] font-bold uppercase tracking-wide leading-4">
@@ -706,9 +1041,15 @@ export default function Dashboard() {
                             </div>
                             <p className="text-xs text-text-secondary leading-5 pt-1 mb-0">
                               {purchaseDateLabel ? `Purchased ${purchaseDateLabel} · ` : ''}
-                              Take it by{' '}
-                              <strong className="font-bold text-text-primary">{windowCloseLabel}</strong>{' '}
-                              · {formatRemainingDaysLabel(daysLeft)}
+                              {isTestWindowOpened && windowCloseLabel ? (
+                                <>
+                                  Take it by{' '}
+                                  <strong className="font-bold text-text-primary">{windowCloseLabel}</strong>{' '}
+                                  · {formatRemainingDaysLabel(daysLeft)}
+                                </>
+                              ) : (
+                                '21-day window opens on confirmation'
+                              )}
                             </p>
                             <p
                               className={`inline-flex items-center gap-1 text-xs leading-5 mb-0 ${
@@ -728,23 +1069,37 @@ export default function Dashboard() {
                             onClick={() => toggleTestSteps(enrolment.id)}
                             aria-expanded={isExpanded}
                             aria-controls={trackerId}
+                            aria-describedby={secondaryTitleId}
                             className="inline-flex items-center min-h-11 self-start sm:self-center bg-transparent border-none p-0 cursor-pointer text-sm font-semibold text-brand-primary-active underline whitespace-nowrap shrink-0"
                           >
                             {isExpanded ? 'Hide steps' : 'View steps'}
                           </button>
                         </div>
-                        {isExpanded && renderStepTracker(enrolment.id, steps, activeStep, trackerId)}
+                        {isExpanded &&
+                          renderStepTracker(
+                            enrolment.id,
+                            steps,
+                            activeStep,
+                            trackerId,
+                            confirmationNotice
+                          )}
                       </div>
                     </Fragment>
                   );
                 }
 
                 const isHighlighted = highlightedTestId === enrolment.id;
+                const cardTitleId = `test-card-title-${enrolment.id}`;
+                const pendingErrorId = `pending-payment-error-${enrolment.id}`;
+                const expiredPaymentDescId = `expired-payment-desc-${enrolment.id}`;
+                const expiredWindowDescId = `expired-window-desc-${enrolment.id}`;
+                const expiryUnavailableDescId = `expiry-unavailable-desc-${enrolment.id}`;
 
                 return (
                   <div
                     key={enrolment.id}
                     id={getTestCardId(enrolment.id)}
+                    aria-labelledby={cardTitleId}
                     tabIndex={-1}
                     data-highlighted={isHighlighted || undefined}
                     className={`bg-white rounded-lg border border-brand-primary/40 outline-none transition-shadow ${
@@ -759,12 +1114,15 @@ export default function Dashboard() {
                     >
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-lg font-bold text-text-primary leading-7">
+                          <h2
+                            id={cardTitleId}
+                            className="text-lg font-bold text-text-primary leading-7"
+                          >
                             {enrolment.product?.name || TEST_DISPLAY_NAME}
                           </h2>
                           {isNextUp && (
                             <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-surface-warning-light text-brand-primary-active text-[10px] font-bold uppercase tracking-wide leading-4">
-                              Next up · Expires first
+                              {isTestWindowOpened ? 'Next up · Expires first' : 'Next up'}
                             </span>
                           )}
                         </div>
@@ -776,11 +1134,19 @@ export default function Dashboard() {
                           {headerSubtitle}
                         </p>
                       </div>
-                      {isPaidAndActive && windowCloseLabel && (
+                      {isPaidAndActive && isTestWindowOpened && windowCloseLabel && (
                         <div className="inline-flex items-center gap-2 bg-surface-warning-light px-3 py-2 rounded-full w-fit shrink-0 text-text-primary">
                           <AppIcon name="clock" size={16} />
                           <span className="text-xs font-semibold leading-4 whitespace-nowrap">
                             Take it by {windowCloseLabel} · {formatRemainingDaysLabel(daysLeft)}
+                          </span>
+                        </div>
+                      )}
+                      {isPaidAndActive && !isTestWindowOpened && (
+                        <div className="inline-flex items-center gap-2 bg-surface-light border border-border-default px-3 py-2 rounded-full w-fit shrink-0 text-text-secondary">
+                          <AppIcon name="clock" size={16} />
+                          <span className="text-xs font-semibold leading-4 whitespace-nowrap">
+                            21-day window opens on confirmation
                           </span>
                         </div>
                       )}
@@ -810,39 +1176,83 @@ export default function Dashboard() {
                     </div>
 
                     {/* Payment pending */}
-                    {isPaymentPending && (
-                      <div className="flex flex-col gap-3 p-4 mt-3 bg-surface-warning-light border border-accent-yellow rounded-md">
-                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5">
-                          <div className="min-w-0 flex-1">
-                            <p className="text-sm font-semibold text-text-primary mb-1">
-                              Complete payment to activate your test
-                            </p>
-                            <p className="text-xs text-text-secondary mb-0">
-                              Payment is still pending for this test. Please do not start a duplicate purchase.
-                            </p>
+                    {isPaymentPending && (() => {
+                      const pendingDisabled =
+                        activeRecoveryId === enrolment.id ||
+                        accountLimitReached ||
+                        isRetryDisabledForError(pendingError);
+                      const pendingErrorGuidance = getPaymentErrorGuidance(pendingError);
+
+                      return (
+                        <div className="flex flex-col gap-3 p-4 mt-3 bg-surface-warning-light border border-accent-yellow rounded-md">
+                          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5">
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-semibold text-text-primary mb-1">
+                                Complete payment to activate your test
+                              </p>
+                              <p className="text-xs text-text-secondary mb-0">
+                                Payment is still pending for this test. Please do not start a duplicate purchase.
+                              </p>
+                            </div>
+                            <Button
+                              variant="primary"
+                              size="medium"
+                              className="shrink-0 whitespace-nowrap self-start sm:self-center"
+                              disabled={pendingDisabled}
+                              aria-busy={activeRecoveryId === enrolment.id}
+                              aria-describedby={pendingError ? pendingErrorId : undefined}
+                              onClick={() => handlePendingAction(enrolment)}
+                            >
+                              Complete payment
+                            </Button>
                           </div>
-                          <Button
-                            variant="primary"
-                            size="medium"
-                            className="shrink-0 whitespace-nowrap self-start sm:self-center"
-                            disabled={activeRecoveryId === enrolment.id}
-                            onClick={() => handlePendingAction(enrolment.id)}
-                          >
-                            Complete payment
-                          </Button>
+                          {pendingError && (
+                            <div
+                              ref={(el) => {
+                                if (el) {
+                                  pendingErrorRefs.current.set(enrolment.id, el);
+                                } else {
+                                  pendingErrorRefs.current.delete(enrolment.id);
+                                }
+                              }}
+                              tabIndex={-1}
+                              className="outline-none"
+                            >
+                              <Alert
+                                id={pendingErrorId}
+                                variant={pendingError.kind === 'already-paid' ? 'info' : 'error'}
+                                role="alert"
+                                title={pendingError.title}
+                                closeable={false}
+                                className="text-left"
+                              >
+                                <>
+                                  <p
+                                    className={
+                                      pendingErrorGuidance
+                                        ? 'm-0 mb-1.5 text-current'
+                                        : 'm-0 text-current'
+                                    }
+                                  >
+                                    {pendingError.message}
+                                  </p>
+                                  {pendingErrorGuidance && (
+                                    <p className="m-0 text-xs text-slate">{pendingErrorGuidance}</p>
+                                  )}
+                                  <PaymentErrorActions
+                                    kind={pendingError.kind}
+                                    reference={enrolment.id}
+                                    onRefresh={() => void refetchEnrolments()}
+                                    refreshLabel="Refresh status"
+                                    showSupportLink={pendingError.kind === 'duplicate-account'}
+                                  />
+                                </>
+                              </Alert>
+                            </div>
+                          )}
                         </div>
-                        {recoveryNotice && (
-                          <Alert
-                            variant="info"
-                            title={recoveryNotice.title}
-                            closeable={false}
-                            className="text-left"
-                          >
-                            {recoveryNotice.message}
-                          </Alert>
-                        )}
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     {/* Payment failed (card-only MVP recovery on same enrolment, no duplicate enrolment) */}
                     {isPaymentFailed && (
@@ -852,6 +1262,9 @@ export default function Dashboard() {
                         product={enrolment.product}
                         payment={enrolment.payment}
                         paymentStatus={enrolment.payment?.status}
+                        onAlreadyPaid={handleAlreadyPaidRecovery}
+                        onPurchaseLimitReached={() => setAccountLimitReached(true)}
+                        externalDisabled={accountLimitReached}
                         embedded
                       />
                     )}
@@ -863,15 +1276,16 @@ export default function Dashboard() {
                           <p className="text-sm font-semibold text-text-primary mb-1">
                             Payment session expired
                           </p>
-                          <p className="text-xs text-text-secondary mb-0">
+                          <p id={expiredPaymentDescId} className="text-xs text-text-secondary mb-0">
                             Your payment session expired before checkout was completed. Start a new purchase to book this test.
                           </p>
                         </div>
                         <Link
                           to="/book"
+                          aria-describedby={expiredPaymentDescId}
                           className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 self-start sm:self-center transition-colors hover:bg-brand-primary-hover"
                         >
-                          Start a new purchase →
+                          Start a new purchase <span aria-hidden="true">→</span>
                         </Link>
                       </div>
                     )}
@@ -897,15 +1311,16 @@ export default function Dashboard() {
                           <p className="text-sm font-semibold text-brand-red mb-1">
                             Your 21-day test window has expired
                           </p>
-                          <p className="text-xs text-text-secondary mb-0">
+                          <p id={expiredWindowDescId} className="text-xs text-text-secondary mb-0">
                             This test had to be taken by {windowCloseLabel}. Start a new purchase to book another test.
                           </p>
                         </div>
                         <Link
                           to="/book"
+                          aria-describedby={expiredWindowDescId}
                           className="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-brand-primary text-white text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 self-start sm:self-center transition-colors hover:bg-brand-primary-hover"
                         >
-                          Start a new purchase →
+                          Start a new purchase <span aria-hidden="true">→</span>
                         </Link>
                       </div>
                     )}
@@ -917,12 +1332,13 @@ export default function Dashboard() {
                           <p className="text-sm font-semibold text-text-primary mb-1">
                             Unable to confirm test validity
                           </p>
-                          <p className="text-xs text-text-secondary mb-0">
+                          <p id={expiryUnavailableDescId} className="text-xs text-text-secondary mb-0">
                             We could not confirm the expiry date for this test. Please check again shortly or contact support before starting your test.
                           </p>
                         </div>
                         <a
                           href={buildSupportMailtoHref(enrolment.id)}
+                          aria-describedby={expiryUnavailableDescId}
                           className="inline-flex items-center justify-center min-h-11 px-4 py-2 rounded-lg border border-border-default bg-white text-brand-primary text-sm font-bold leading-5 no-underline whitespace-nowrap shrink-0 self-start sm:self-center hover:border-brand-primary transition-colors"
                         >
                           Contact support
@@ -932,7 +1348,7 @@ export default function Dashboard() {
 
                     {/* Steps (only shown when payment is completed and window is active or test is completed) */}
                     {(isPaidAndActive || testCompleted) &&
-                      renderStepTracker(enrolment.id, steps, activeStep)}
+                      renderStepTracker(enrolment.id, steps, activeStep, undefined, confirmationNotice)}
                   </div>
                 );
               })}

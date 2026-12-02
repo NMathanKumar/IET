@@ -2,6 +2,8 @@ import {
   CHECK_IN_STORAGE_KEY,
   isCheckInComplete,
   completeCheckIn,
+  startCheckIn,
+  getCheckInEnrolment,
   clearCheckIn,
 } from '@utils/checkIn';
 
@@ -12,6 +14,7 @@ const STORAGE_KEY = `${CHECK_IN_STORAGE_KEY}:${ENROLMENT_ID}`;
 describe('checkIn storage flag', () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   afterEach(() => {
@@ -48,5 +51,21 @@ describe('checkIn storage flag', () => {
     expect(isCheckInComplete(ENROLMENT_ID)).toBe(false);
     expect(() => completeCheckIn(ENROLMENT_ID)).not.toThrow();
     expect(() => clearCheckIn(ENROLMENT_ID)).not.toThrow();
+  });
+
+  it('tracks active check-in enrolment in sessionStorage and handles storage errors safely', () => {
+    expect(getCheckInEnrolment()).toBeNull();
+
+    startCheckIn(ENROLMENT_ID);
+    expect(getCheckInEnrolment()).toBe(ENROLMENT_ID);
+
+    const failure = () => {
+      throw new Error('sessionStorage disabled');
+    };
+    jest.spyOn(Storage.prototype, 'setItem').mockImplementation(failure);
+    jest.spyOn(Storage.prototype, 'getItem').mockImplementation(failure);
+
+    expect(() => startCheckIn('enrolment-2')).not.toThrow();
+    expect(getCheckInEnrolment()).toBeNull();
   });
 });

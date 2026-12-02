@@ -24,7 +24,7 @@ import {
  *
  * @param data - Enrolment request containing productId
  * @returns Created enrolment with IN_PROGRESS status
- * @throws ApiError if validation fails (400), not authenticated (401), or request fails (422)
+ * @throws ApiError if validation fails (400), not authenticated (401), profile/product missing (404), purchase limit reached (409 PURCHASE_LIMIT_REACHED), or request fails (422)
  */
 export async function createEnrolment(
   data: CreateEnrolmentRequest

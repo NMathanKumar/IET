@@ -11,6 +11,7 @@
 
 // Core types from shared (single source of truth)
 export type {
+  Acknowledgement,
   EnrolmentStatus,
   PaymentStatus,
   ProductStatus,

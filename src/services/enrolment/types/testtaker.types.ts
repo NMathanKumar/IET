@@ -9,7 +9,8 @@
  * Authentication: Bearer token (required)
  */
 
-import type { UserProfileStatus } from './shared.types';
+import type { Acknowledgement, UserProfileStatus } from './shared.types';
+import type { GuardianAgreement } from './enrolment.types';
 
 /**
  * Gender enumeration values
@@ -84,10 +85,12 @@ export interface CreateTestTakerRequest {
  * Update Test Taker Request
  * PUT /test-takers/v1/me
  *
- * Updates existing test taker profile information.
- * Same schema as create request.
+ * Updates existing editable profile fields only (BE rejects strict extra keys).
  */
-export type UpdateTestTakerRequest = CreateTestTakerRequest;
+export interface UpdateTestTakerRequest {
+  gender?: Gender;
+  hasSeenGuide?: boolean;
+}
 
 /**
  * Test Taker Preferences
@@ -259,8 +262,7 @@ export interface Guardian {
   dateOfBirth: string;
   email: string;
   relationship: string;
-  consentedOn: string;
-  termsVersion: string;
+  agreements: GuardianAgreement[];
 }
 
 /**
@@ -279,6 +281,7 @@ export interface Enrolment {
   checkInDetails?: CheckInDetails;
   payment?: Payment;
   testWindow?: TestWindow;
+  acknowledgement?: Acknowledgement;
   createdOn: string; // ISO 8601 date-time
   modifiedOn: string; // ISO 8601 date-time
   createdBy: string;

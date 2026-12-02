@@ -64,10 +64,14 @@ export const Button: React.FC<ButtonProps> = ({
       disabled={disabled || isLoading}
       className={buttonClass}
       {...props}
+      aria-busy={isLoading ? true : props['aria-busy']}
     >
       {isLoading ? (
         <span className="flex items-center gap-2">
-          <span className="inline-block w-[14px] h-[14px] border-2 border-current border-t-transparent rounded-full animate-spin"></span>
+          <span
+            aria-hidden="true"
+            className="inline-block w-[14px] h-[14px] border-2 border-current border-t-transparent rounded-full animate-spin"
+          ></span>
           Loading...
         </span>
       ) : (

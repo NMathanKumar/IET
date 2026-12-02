@@ -46,6 +46,43 @@ describe('Payment Service', () => {
       expect(result).toEqual(mockPaymentSessionResponse);
     });
 
+    it('returns the same open session on repeated calls for an active PENDING checkout', async () => {
+      (apiRequest as any).mockResolvedValue({
+        data: mockPaymentSessionResponse,
+        status: 200,
+        statusText: 'OK',
+      });
+
+      const first = await createPaymentSession(mockEnrolmentId);
+      const second = await createPaymentSession(mockEnrolmentId);
+
+      expect(first).toEqual(mockPaymentSessionResponse);
+      expect(second).toEqual(mockPaymentSessionResponse);
+      expect(apiRequest).toHaveBeenCalledTimes(2);
+    });
+
+    it('returns a new checkout session when backend replaces an expired session', async () => {
+      const refreshedSession = {
+        ...mockPaymentSessionResponse,
+        checkoutSessionId: 'cs_test_new_session',
+        clientSecret: 'cs_secret_new_session',
+      };
+      (apiRequest as any).mockResolvedValueOnce({
+        data: refreshedSession,
+        status: 200,
+        statusText: 'OK',
+      });
+
+      const result = await createPaymentSession(mockEnrolmentId);
+
+      expect(result).toEqual(refreshedSession);
+      expect(apiRequest).toHaveBeenCalledWith(
+        `/test-takers/v1/me/enrolments/${mockEnrolmentId}/payments`,
+        'POST',
+        undefined
+      );
+    });
+
     it('should return null when no data is returned', async () => {
       (apiRequest as any).mockResolvedValue({
         data: null,
