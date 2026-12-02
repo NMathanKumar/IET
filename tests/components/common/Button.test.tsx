@@ -21,9 +21,13 @@ describe('Button', () => {
     expect(screen.getByRole('button')).toBeDisabled();
   });
 
-  it('shows a loading label when isLoading', () => {
+  it('shows a loading label with aria-busy and decorative spinner when isLoading', () => {
     render(<Button isLoading>Submit</Button>);
+    const button = screen.getByRole('button');
+    expect(button).toHaveAttribute('aria-busy', 'true');
     expect(screen.getByText(/loading/i)).toBeInTheDocument();
+    const spinner = button.querySelector('.animate-spin');
+    expect(spinner).toHaveAttribute('aria-hidden', 'true');
   });
 
   it('defaults to type="button" and respects overrides', () => {

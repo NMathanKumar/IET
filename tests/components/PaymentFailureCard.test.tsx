@@ -9,6 +9,7 @@ import { PENDING_ENROLMENT_KEY } from '@utils/paymentErrors';
 const mockRetryFailedPayment = jest.fn();
 const mockCreatePaymentSession = jest.fn();
 const mockCreateEnrolment = jest.fn();
+const mockGetEnrolments = jest.fn();
 
 jest.mock('@services', () => ({
   EnrolmentService: {
@@ -20,6 +21,9 @@ jest.mock('@services', () => ({
     },
     get createEnrolment() {
       return mockCreateEnrolment;
+    },
+    get getEnrolments() {
+      return mockGetEnrolments;
     },
   },
 }));
@@ -69,6 +73,7 @@ describe('PaymentFailureCard', () => {
     jest.clearAllMocks();
     sessionStorage.clear();
     mockRetryFailedPayment.mockResolvedValue(RECOVERY_SESSION);
+    mockGetEnrolments.mockResolvedValue([]);
   });
 
   it('renders dedicated failure copy, charge reassurance, common reasons, reference, support link, and Back to dashboard on confirmed FAILED status', async () => {
@@ -190,7 +195,7 @@ describe('PaymentFailureCard', () => {
     });
   });
 
-  it('handles 409 already-paid API error cleanly, hides charge reassurance, and does not navigate', async () => {
+  it('handles 409 already-paid API error cleanly, hides charge reassurance, locks retries, and does not navigate', async () => {
     sessionStorage.setItem(PENDING_ENROLMENT_KEY, 'enrol-123');
     mockRetryFailedPayment.mockRejectedValueOnce(
       new ApiError(409, 'Conflict', 'The enrolment is already paid')
@@ -198,9 +203,14 @@ describe('PaymentFailureCard', () => {
 
     renderCard();
 
-    await userEvent.click(screen.getByRole('button', { name: /^try again$/i }));
+    const tryAgainBtn = screen.getByRole('button', { name: /^try again$/i });
+    const diffCardBtn = screen.getByRole('button', { name: /use a different payment method/i });
+    await userEvent.click(tryAgainBtn);
 
     expect(await screen.findByText(/payment already completed/i)).toBeInTheDocument();
+    expect(screen.getByTestId('alert-info')).toHaveAttribute('role', 'alert');
+    expect(tryAgainBtn).toBeDisabled();
+    expect(diffCardBtn).toBeDisabled();
     expect(screen.queryByText(/you haven't been charged\./i)).not.toBeInTheDocument();
     expect(sessionStorage.getItem(PENDING_ENROLMENT_KEY)).toBeNull();
     expect(screen.queryByTestId('checkout-route')).not.toBeInTheDocument();
@@ -219,11 +229,20 @@ describe('PaymentFailureCard', () => {
 
       renderCard({ embedded: true });
 
-      await userEvent.click(screen.getByRole('button', { name: /^try again$/i }));
+      const tryAgainBtn = screen.getByRole('button', { name: /^try again$/i });
+      await userEvent.click(tryAgainBtn);
 
       expect(
         await screen.findByText(/purchase unavailable on this account/i)
       ).toBeInTheDocument();
+      expect(tryAgainBtn).toBeDisabled();
+      expect(
+        screen.getByRole('button', { name: /use a different payment method/i })
+      ).toBeDisabled();
+      expect(
+        screen.getByRole('button', { name: /sign in to primary account/i })
+      ).toBeInTheDocument();
+      expect(screen.getAllByRole('link', { name: /contact support/i })).toHaveLength(1);
       expect(screen.queryByText(/payment already completed/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/you haven't been charged\./i)).not.toBeInTheDocument();
       expect(screen.queryByText(/marked secondary/i)).not.toBeInTheDocument();
@@ -310,5 +329,147 @@ describe('PaymentFailureCard', () => {
     resolveSession?.(RECOVERY_SESSION);
 
     expect(mockCreateEnrolment).not.toHaveBeenCalled();
+  });
+
+  it('invokes onAlreadyPaid on 409 already-paid and suppresses inline error when parent confirms completion', async () => {
+    const onAlreadyPaid = jest.fn().mockResolvedValue(true);
+    mockRetryFailedPayment.mockRejectedValueOnce(
+      new ApiError(409, 'Conflict', 'The enrolment is already paid')
+    );
+
+    renderCard({ onAlreadyPaid });
+
+    await userEvent.click(screen.getByRole('button', { name: /^try again$/i }));
+
+    await waitFor(() => {
+      expect(onAlreadyPaid).toHaveBeenCalledWith('enrol-123');
+    });
+    expect(screen.queryByText(/already been paid for/i)).not.toBeInTheDocument();
+  });
+
+  it('confirms completion via getEnrolments fallback when onAlreadyPaid is omitted on 409 already-paid', async () => {
+    mockRetryFailedPayment.mockRejectedValueOnce(
+      new ApiError(409, 'Conflict', 'The enrolment is already paid')
+    );
+    mockGetEnrolments.mockResolvedValueOnce([
+      {
+        id: 'enrol-123',
+        status: 'IN_PROGRESS',
+        payment: { status: PaymentStatus.COMPLETED },
+      },
+    ]);
+
+    renderCard({ embedded: true });
+
+    const tryAgainBtn = screen.getByRole('button', { name: /^try again$/i });
+    const diffCardBtn = screen.getByRole('button', { name: /use a different payment method/i });
+    await userEvent.click(tryAgainBtn);
+
+    const confirmedMessage = await screen.findByText(/and your payment is confirmed\./i);
+    expect(confirmedMessage).toBeInTheDocument();
+    expect(confirmedMessage.closest('[tabindex="-1"]')).toHaveFocus();
+    expect(tryAgainBtn).toBeDisabled();
+    expect(diffCardBtn).toBeDisabled();
+    expect(screen.queryByText(/you haven't been charged\./i)).not.toBeInTheDocument();
+    expect(mockGetEnrolments).toHaveBeenCalledTimes(1);
+    expect(mockCreateEnrolment).not.toHaveBeenCalled();
+  });
+
+  it('does not misclassify an unrelated 409 conflict as already-paid or invoke onAlreadyPaid', async () => {
+    const onAlreadyPaid = jest.fn();
+    mockRetryFailedPayment.mockRejectedValueOnce(
+      new ApiError(409, 'Conflict', 'Concurrent checkout update')
+    );
+
+    renderCard({ onAlreadyPaid });
+
+    await userEvent.click(screen.getByRole('button', { name: /^try again$/i }));
+
+    expect(await screen.findByText(/unable to complete purchase/i)).toBeInTheDocument();
+    expect(screen.queryByText(/already been paid/i)).not.toBeInTheDocument();
+    expect(onAlreadyPaid).not.toHaveBeenCalled();
+  });
+
+  it('sets aria-busy while submitting, avoids duplicate alerts, and focuses associated inline error', async () => {
+    let rejectRetry: ((err: unknown) => void) | undefined;
+    mockRetryFailedPayment.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectRetry = reject;
+        })
+    );
+
+    renderCard({ embedded: true });
+
+    const tryAgainButton = screen.getByRole('button', { name: /^try again$/i });
+    const diffMethodButton = screen.getByRole('button', { name: /use a different payment method/i });
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+
+    await userEvent.click(tryAgainButton);
+
+    expect(tryAgainButton).toHaveAttribute('aria-busy', 'true');
+    expect(diffMethodButton).toHaveAttribute('aria-busy', 'true');
+
+    rejectRetry?.(new ApiError(500, 'Internal Server Error', 'Gateway error'));
+
+    await screen.findByText(/payment service unavailable/i);
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent(/payment service unavailable/i);
+    expect(tryAgainButton).toHaveAttribute('aria-describedby', alerts[0].id);
+    expect(diffMethodButton).toHaveAttribute('aria-describedby', alerts[0].id);
+    expect(alerts[0].closest('[tabindex="-1"]')).toHaveFocus();
+  });
+
+  it('locks retry buttons, notifies parent, and formats DD/MM/YYYY on 409 PURCHASE_LIMIT_REACHED', async () => {
+    const eligibleLocal = new Date(2026, 11, 28, 12, 0, 0);
+    const onPurchaseLimitReached = jest.fn();
+    mockRetryFailedPayment.mockRejectedValueOnce(
+      new ApiError(
+        409,
+        'Conflict',
+        "You've reached the limit of 5 test purchases within 30 days. You can purchase another test from {nextEligibleAt}.",
+        {
+          title: 'Test purchase limit reached',
+          code: 'PURCHASE_LIMIT_REACHED',
+          nextEligibleAt: eligibleLocal.toISOString(),
+        }
+      )
+    );
+
+    renderCard({ embedded: true, onPurchaseLimitReached });
+
+    const tryAgainButton = screen.getByRole('button', { name: /^try again$/i });
+    const diffMethodButton = screen.getByRole('button', { name: /use a different payment method/i });
+
+    await userEvent.click(tryAgainButton);
+
+    expect(await screen.findByText(/test purchase limit reached/i)).toBeInTheDocument();
+    expect(screen.getByText(/28\/12\/2026/)).toBeInTheDocument();
+    expect(onPurchaseLimitReached).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'purchase-limit', nextEligibleDateLabel: '28/12/2026' })
+    );
+    expect(tryAgainButton).toBeDisabled();
+    expect(diffMethodButton).toBeDisabled();
+    expect(screen.getByRole('link', { name: /go to dashboard/i })).toHaveAttribute(
+      'href',
+      '/dashboard'
+    );
+  });
+
+  it('offers Sign in again recovery and locks retries on 401 unauthorized', async () => {
+    mockRetryFailedPayment.mockRejectedValueOnce(
+      new ApiError(401, 'Unauthorized', 'JWT expired')
+    );
+
+    renderCard({ embedded: true });
+
+    const tryAgainButton = screen.getByRole('button', { name: /^try again$/i });
+    await userEvent.click(tryAgainButton);
+
+    expect(await screen.findByText(/session expired/i)).toBeInTheDocument();
+    expect(tryAgainButton).toBeDisabled();
+    expect(screen.getByRole('button', { name: /sign in again/i })).toBeInTheDocument();
+    expect(screen.queryByText(/jwt/i)).not.toBeInTheDocument();
   });
 });

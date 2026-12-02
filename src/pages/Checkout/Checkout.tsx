@@ -4,12 +4,14 @@ import { loadStripe } from '@stripe/stripe-js';
 import { EmbeddedCheckoutProvider, EmbeddedCheckout } from '@stripe/react-stripe-js';
 import { Button } from '@components/common/Button';
 import { Card } from '@components/common/Card';
+import PaymentErrorActions from '@components/PaymentErrorActions';
 import { EnrolmentService } from '@services';
-import type { PaymentSession } from '@services/enrolment';
+import type { Enrolment, PaymentSession } from '@services/enrolment';
 import type { Product } from '@types';
 import {
   PENDING_ENROLMENT_KEY,
-  buildSupportMailtoHref,
+  getPaymentErrorGuidance,
+  isPaymentCompleted,
   mapPaymentApiError,
   mapStripeLoadError,
   toCheckoutProduct,
@@ -43,8 +45,11 @@ export default function Checkout() {
   const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [paymentReady, setPaymentReady] = useState<boolean>(false);
   const [activeEnrolmentId, setActiveEnrolmentId] = useState<string | undefined>(undefined);
+  const [paidSuccessEnrolment, setPaidSuccessEnrolment] = useState<Enrolment | null>(null);
   const hasInitializedCheckout = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
+  const errorRef = useRef<HTMLDivElement>(null);
+  const paidSuccessRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -53,10 +58,23 @@ export default function Checkout() {
     };
   }, []);
 
+  useEffect(() => {
+    if (error) {
+      errorRef.current?.focus();
+    } else if (paidSuccessEnrolment) {
+      paidSuccessRef.current?.focus();
+    }
+  }, [error, paidSuccessEnrolment]);
+
   const mountStripeCheckout = async (session: PaymentSession) => {
     try {
       const stripe = await loadStripe(session.publishableKey);
       if (!isMountedRef.current) {
+        return;
+      }
+      if (!stripe) {
+        setError(mapStripeLoadError());
+        setLoading(false);
         return;
       }
       setStripePromise(stripe);
@@ -157,8 +175,10 @@ export default function Checkout() {
     setLoading(true);
     setError(null);
     setMissingProduct(false);
+    setPaidSuccessEnrolment(null);
 
-    let createdEnrolmentId: string;
+    let resolvedEnrolmentId: string;
+
     try {
       const enrolment = await EnrolmentService.createEnrolment({
         productId: product.id,
@@ -174,14 +194,7 @@ export default function Checkout() {
         return;
       }
 
-      createdEnrolmentId = enrolment.id;
-      setActiveEnrolmentId(createdEnrolmentId);
-      // Record enrolment id so PurchaseReturn can verify it and page refresh avoids duplicate creation.
-      sessionStorage.setItem(PENDING_ENROLMENT_KEY, createdEnrolmentId);
-      navigate('/checkout', {
-        replace: true,
-        state: { product, enrolmentId: createdEnrolmentId },
-      });
+      resolvedEnrolmentId = enrolment.id;
     } catch (err) {
       if (!isMountedRef.current) {
         return;
@@ -191,8 +204,16 @@ export default function Checkout() {
       return;
     }
 
+    setActiveEnrolmentId(resolvedEnrolmentId);
+    // Record enrolment id so PurchaseReturn can verify it and page refresh avoids duplicate creation.
+    sessionStorage.setItem(PENDING_ENROLMENT_KEY, resolvedEnrolmentId);
+    navigate('/checkout', {
+      replace: true,
+      state: { product, enrolmentId: resolvedEnrolmentId },
+    });
+
     try {
-      const session = await EnrolmentService.createPaymentSession(createdEnrolmentId);
+      const session = await EnrolmentService.createPaymentSession(resolvedEnrolmentId);
 
       if (!isMountedRef.current) {
         return;
@@ -212,6 +233,26 @@ export default function Checkout() {
       const mapped = mapPaymentApiError(err);
       if (mapped.kind === 'already-paid') {
         sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
+        if (typeof EnrolmentService.getEnrolments === 'function') {
+          try {
+            const refreshed = (await EnrolmentService.getEnrolments()) ?? [];
+            if (!isMountedRef.current) {
+              return;
+            }
+            const paidMatch = refreshed.find(
+              (e) => e.id === resolvedEnrolmentId && isPaymentCompleted(e)
+            );
+            if (paidMatch) {
+              setPaidSuccessEnrolment(paidMatch);
+              setLoading(false);
+              return;
+            }
+          } catch {
+            if (!isMountedRef.current) {
+              return;
+            }
+          }
+        }
       }
       setError(mapped);
       setLoading(false);
@@ -219,12 +260,20 @@ export default function Checkout() {
   };
 
   // Show loading state
-  if (loading && !error) {
+  if (loading && !error && !paidSuccessEnrolment) {
     return (
       <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-4">
         <div className="max-w-[600px]">
-          <div className="text-center py-12">
-            <div className="inline-block animate-spin rounded-full h-12 w-12 border-4 border-brand-primary border-t-transparent mb-4"></div>
+          <div
+            role="status"
+            aria-live="polite"
+            aria-busy="true"
+            className="text-center py-12"
+          >
+            <div
+              aria-hidden="true"
+              className="inline-block animate-spin rounded-full h-12 w-12 border-4 border-brand-primary border-t-transparent mb-4"
+            ></div>
             <p className="text-[14px] text-slate">Setting up your test purchase...</p>
             <p className="text-[12px] text-slate mt-2">Please wait while we create your enrolment and payment session</p>
           </div>
@@ -233,27 +282,116 @@ export default function Checkout() {
     );
   }
 
-  // Show error state
-  if (error) {
+  // Show paid/success state when 409 refresh confirms payment.status === COMPLETED
+  if (paidSuccessEnrolment) {
     return (
       <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-4">
         <div className="max-w-[600px]">
-          <div className="bg-surface-error-light border-2 border-surface-error-light rounded-2xl p-6 md:p-8 mb-6">
+          <div
+            ref={paidSuccessRef}
+            role="status"
+            aria-live="polite"
+            aria-labelledby="checkout-paid-heading"
+            tabIndex={-1}
+            className="bg-surface-success-light border-2 border-success/40 rounded-2xl p-6 md:p-8 mb-6 outline-none"
+          >
             <div className="flex items-start gap-4">
-              <div className="w-12 h-12 rounded-xl bg-surface-error-light flex items-center justify-center flex-shrink-0 text-brand-red">
-                <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
-                  <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
+              <div className="w-12 h-12 rounded-xl bg-white flex items-center justify-center flex-shrink-0 text-success">
+                <svg
+                  aria-hidden="true"
+                  focusable="false"
+                  className="w-6 h-6"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2.5}
+                  viewBox="0 0 24 24"
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                 </svg>
               </div>
               <div className="flex-1">
-                <h2 className="text-[18px] font-black text-brand-red mb-2">
+                <h2 id="checkout-paid-heading" className="text-[18px] font-black text-ink mb-2">
+                  Payment already completed
+                </h2>
+                <p className="text-[14px] text-slate mb-4">
+                  This enrolment has already been paid for and your payment is confirmed. No duplicate charge or new enrolment was created.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => navigate('/dashboard', { replace: true })}
+                  className="inline-block px-6 py-2 rounded-lg bg-brand-primary text-white text-[13px] font-black no-underline hover:opacity-90 transition"
+                >
+                  Go to Dashboard
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Show error state
+  if (error) {
+    const isAlreadyPaidError = error.kind === 'already-paid';
+    const guidance = getPaymentErrorGuidance(error);
+    const errorReference =
+      activeEnrolmentId ?? (location.state as CheckoutLocationState | null)?.enrolmentId;
+
+    return (
+      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-4">
+        <div className="max-w-[600px]">
+          <div
+            ref={errorRef}
+            role="alert"
+            aria-labelledby="checkout-error-heading"
+            tabIndex={-1}
+            className={`${
+              isAlreadyPaidError
+                ? 'bg-surface-brand border-2 border-accent-yellow'
+                : 'bg-surface-error-light border-2 border-surface-error-light'
+            } rounded-2xl p-6 md:p-8 mb-6 outline-none`}
+          >
+            <div className="flex items-start gap-4">
+              <div
+                className={`w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 ${
+                  isAlreadyPaidError
+                    ? 'bg-white text-brand-primary'
+                    : 'bg-surface-error-light text-brand-red'
+                }`}
+              >
+                {isAlreadyPaidError ? (
+                  <svg aria-hidden="true" focusable="false" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                  </svg>
+                ) : (
+                  <svg aria-hidden="true" focusable="false" className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
+                    <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
+                  </svg>
+                )}
+              </div>
+              <div className="flex-1">
+                <h2
+                  id="checkout-error-heading"
+                  className={`text-[18px] font-black mb-2 ${
+                    isAlreadyPaidError ? 'text-ink' : 'text-brand-red'
+                  }`}
+                >
                   {error.title}
                 </h2>
-                <p className="text-[14px] text-brand-red mb-4">
+                <p
+                  className={`text-[14px] ${guidance ? 'mb-2' : 'mb-4'} ${
+                    isAlreadyPaidError ? 'text-slate' : 'text-brand-red'
+                  }`}
+                >
                   {error.message}
                 </p>
+                {guidance && (
+                  <p className="text-[13px] text-slate mb-4">{guidance}</p>
+                )}
                 {missingProduct ? (
                   <button
+                    type="button"
                     onClick={() => navigate('/book', { replace: true })}
                     className="inline-block px-6 py-2 rounded-lg bg-brand-primary text-white text-[13px] font-black no-underline hover:opacity-90 transition"
                   >
@@ -262,22 +400,18 @@ export default function Checkout() {
                 ) : (
                   <div className="flex flex-wrap items-center gap-3">
                     <button
+                      type="button"
                       onClick={() => navigate('/dashboard', { replace: true })}
                       className="inline-block px-6 py-2 rounded-lg bg-brand-primary text-white text-[13px] font-black no-underline hover:opacity-90 transition"
                     >
                       Go to Dashboard
                     </button>
-                    {error.kind === 'duplicate-account' && (
-                      <a
-                        href={buildSupportMailtoHref(
-                          activeEnrolmentId ??
-                            (location.state as CheckoutLocationState | null)?.enrolmentId
-                        )}
-                        className="text-[13px] font-bold text-brand-primary underline hover:text-brand-primary-hover"
-                      >
-                        Contact support
-                      </a>
-                    )}
+                    <PaymentErrorActions
+                      kind={error.kind}
+                      reference={errorReference}
+                      showSupportLink={error.kind === 'duplicate-account'}
+                      className="flex flex-wrap items-center gap-3"
+                    />
                   </div>
                 )}
               </div>
@@ -293,7 +427,7 @@ export default function Checkout() {
     return (
       <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-4">
         <div className="max-w-[600px]">
-          <p className="text-slate text-center py-8">Loading...</p>
+          <p role="status" aria-live="polite" aria-busy="true" className="text-slate text-center py-8">Loading...</p>
         </div>
       </div>
     );
@@ -331,7 +465,7 @@ export default function Checkout() {
               <div className="text-[13px] text-slate flex flex-col gap-2.5">
                 {CHECKOUT_FEATURES.map((f) => (
                   <div key={f} className="flex items-center gap-2.5">
-                    <span className="text-brand-primary font-black">✓</span>
+                    <span aria-hidden="true" className="text-brand-primary font-black">✓</span>
                     <span>{f}</span>
                   </div>
                 ))}
@@ -347,11 +481,15 @@ export default function Checkout() {
 
             {/* Stripe Embedded Checkout */}
             {paymentReady && stripePromise && clientSecret ? (
-              <EmbeddedCheckoutProvider stripe={stripePromise} options={{ clientSecret }}>
+              <EmbeddedCheckoutProvider
+                key={clientSecret}
+                stripe={stripePromise}
+                options={{ clientSecret }}
+              >
                 <EmbeddedCheckout />
               </EmbeddedCheckoutProvider>
             ) : (
-              <div className="text-center py-8">
+              <div role="status" aria-live="polite" aria-busy="true" className="text-center py-8">
                 <p className="text-[13px] text-slate">Initializing payment form...</p>
               </div>
             )}

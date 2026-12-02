@@ -1,9 +1,17 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { RadarChart, Radar, PolarGrid, PolarAngleAxis, ResponsiveContainer } from 'recharts';
 import AppIcon from '@components/AppIcon';
+import { Button } from '@components/common/Button';
+import PaymentErrorActions from '@components/PaymentErrorActions';
 import { EnrolmentService } from '@services';
 import type { Enrolment } from '@services/enrolment';
+import {
+  getPaymentErrorGuidance,
+  isRetryDisabledForError,
+  mapPaymentApiError,
+  type PaymentUiError,
+} from '@utils/paymentErrors';
 
 type SkillEntry = {
   skill: string;
@@ -16,6 +24,7 @@ type SkillEntry = {
 type ScoreChange = { from: number; to: number };
 type Report = {
   name: string;
+  productName: string;
   date: string;
   certId: string;
   overall: number;
@@ -29,6 +38,57 @@ type Report = {
     skills?: { skill: string; from: number; to: number }[];
   };
 };
+
+type BackendResultPayload = {
+  certId?: string;
+  overall?: number;
+  cefr?: string;
+  skills?: SkillEntry[];
+  cancelled?: boolean;
+  cancelReason?: string;
+  scoreChanges?: Report['scoreChanges'];
+};
+
+type EnrolmentWithResult = Enrolment & {
+  result?: BackendResultPayload;
+};
+
+function getResultsLoadErrorCopy(error: PaymentUiError): {
+  message: string;
+  guidance: string | null;
+} {
+  switch (error.kind) {
+    case 'unauthorized':
+      return {
+        message: 'Your session has expired. Please sign in again to view your results.',
+        guidance: 'Sign in again to refresh your session before viewing your results.',
+      };
+    case 'duplicate-account':
+      return {
+        message:
+          'You already have another verified account with the IDP English Test platform. Please sign in to your primary account to view your results, or contact support@idpenglishtest.com for assistance.',
+        guidance: getPaymentErrorGuidance(error),
+      };
+    case 'network':
+      return {
+        message:
+          'We could not reach the test results service. Please check your internet connection and try again.',
+        guidance: null,
+      };
+    case 'rate-limit':
+      return {
+        message:
+          'Too many requests were made in a short time. Please wait a moment before trying again.',
+        guidance: 'Please pause briefly before trying again, or return to your dashboard.',
+      };
+    default:
+      return {
+        message:
+          'We could not load your test results right now. Please try again in a moment or return to your dashboard.',
+        guidance: null,
+      };
+  }
+}
 
 const CEFR_DESC: Record<string, string> = {
   A1: 'Beginner',
@@ -122,30 +182,70 @@ export default function Results() {
   const [active, setActive] = useState(0);
   const [enrolments, setEnrolments] = useState<Enrolment[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<PaymentUiError | null>(null);
+  const isMountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const requestIdRef = useRef(0);
+  const loadErrorRef = useRef<HTMLDivElement | null>(null);
+
+  const loadEnrolments = useCallback(async () => {
+    if (inFlightRef.current) {
+      return;
+    }
+
+    inFlightRef.current = true;
+    const requestId = ++requestIdRef.current;
+
+    if (isMountedRef.current) {
+      setIsLoading(true);
+      setLoadError(null);
+    }
+
+    try {
+      const data = await EnrolmentService.getEnrolments();
+      if (!isMountedRef.current || requestId !== requestIdRef.current) {
+        return;
+      }
+      setEnrolments(data || []);
+    } catch (error) {
+      if (!isMountedRef.current || requestId !== requestIdRef.current) {
+        return;
+      }
+      setLoadError(mapPaymentApiError(error));
+      setEnrolments([]);
+    } finally {
+      if (requestId === requestIdRef.current) {
+        inFlightRef.current = false;
+        if (isMountedRef.current) {
+          setIsLoading(false);
+        }
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    const loadEnrolments = async () => {
-      try {
-        const data = await EnrolmentService.getEnrolments();
-        setEnrolments(data || []);
-      } catch (error) {
-        console.error('Results: Failed to load enrolments:', error);
-        setEnrolments([]);
-      } finally {
-        setIsLoading(false);
-      }
+    isMountedRef.current = true;
+    void loadEnrolments();
+    return () => {
+      isMountedRef.current = false;
+      inFlightRef.current = false;
     };
+  }, [loadEnrolments]);
 
-    loadEnrolments();
-  }, []);
+  useEffect(() => {
+    if (!isLoading && loadError) {
+      loadErrorRef.current?.focus();
+    }
+  }, [isLoading, loadError]);
 
   // Transform real enrolments to Report format
   const transformedReports: Report[] = enrolments
-    .filter(e => e.status === 'COMPLETED' && (e as any).result)
-    .map(e => {
-      const result = (e as any).result;
+    .filter((e) => e.status === 'COMPLETED' && (e as EnrolmentWithResult).result)
+    .map((e) => {
+      const result = (e as EnrolmentWithResult).result!;
       return {
         name: `${e.userProfile?.givenName} ${e.userProfile?.familyName}`.trim(),
+        productName: e.product?.name || 'IDP English Test',
         date: new Date(e.enrolmentDateTime).toLocaleDateString('en-US', {
           year: 'numeric',
           month: 'short',
@@ -166,13 +266,70 @@ export default function Results() {
     return (
       <>
         <div className="max-w-[920px] mx-auto pb-12">
-          <p className="text-center text-[14px] text-[#55657b]">Loading your results...</p>
+          <p
+            role="status"
+            aria-live="polite"
+            aria-busy="true"
+            className="text-center text-[14px] text-[#55657b]"
+          >
+            Loading your results...
+          </p>
         </div>
       </>
     );
   }
 
+  if (loadError) {
+    const { message, guidance } = getResultsLoadErrorCopy(loadError);
+    return (
+      <div className="max-w-[920px] mx-auto pb-12">
+        <div
+          ref={loadErrorRef}
+          tabIndex={-1}
+          role="alert"
+          aria-labelledby="results-load-error-heading"
+          className="bg-white rounded-[16px] border-[1.5px] border-red-200 px-8 py-10 max-w-[560px] mx-auto mt-6 focus:outline-none"
+        >
+          <h1 id="results-load-error-heading" className="text-[20px] font-black text-[#232d3f] mb-2">
+            Unable to load results
+          </h1>
+          <p className="text-[14px] text-[#55657b] leading-relaxed mb-3">{message}</p>
+          {guidance && (
+            <p className="text-[13px] text-[#55657b] leading-relaxed mb-4">{guidance}</p>
+          )}
+          <div className="flex flex-wrap items-center gap-3 mt-4">
+            {!isRetryDisabledForError(loadError) && (
+              <Button
+                type="button"
+                variant="primary"
+                size="medium"
+                onClick={() => void loadEnrolments()}
+              >
+                Try again
+              </Button>
+            )}
+            <PaymentErrorActions
+              kind={loadError.kind}
+              showDashboardLink
+              showSupportLink={loadError.kind === 'duplicate-account'}
+              className="flex flex-wrap items-center gap-3"
+            />
+            {loadError.kind === 'unauthorized' && (
+              <Link
+                to="/dashboard"
+                className="text-xs font-bold text-brand-primary underline hover:text-brand-primary-hover"
+              >
+                Go to dashboard <span aria-hidden="true">→</span>
+              </Link>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const hasResults = transformedReports.length > 0;
+  const hasCompletedWithoutResult = !hasResults && enrolments.some((e) => e.status === 'COMPLETED');
   const report = hasResults ? transformedReports[activeReport] : null;
   const skillData = report?.skills || [];
   const sortedSkills = skillData
@@ -204,24 +361,45 @@ export default function Results() {
                 </div>
               </div>
               <h2 className="text-[20px] font-black text-[#232d3f] mb-2">
-                No results yet
+                {hasCompletedWithoutResult ? 'Results not yet available' : 'No results yet'}
               </h2>
               <p className="text-[14px] text-[#55657b] mb-8 max-w-[480px] mx-auto leading-relaxed">
-                Once you complete an IDP English Test, your overall score, skill breakdown and certificate will be available here.
+                {hasCompletedWithoutResult
+                  ? 'You have a completed IDP English Test, and your official result is not available to view here yet. Check your dashboard for your latest test status.'
+                  : 'Once you complete an IDP English Test, your overall score, skill breakdown and certificate will be available here.'}
               </p>
               <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-                <Link
-                  to="/book"
-                  className="px-6 py-3 rounded-lg bg-[#EB7900] text-white text-[13px] font-bold no-underline whitespace-nowrap"
-                >
-                  Purchase a test
-                </Link>
-                <Link
-                  to="/practice"
-                  className="px-6 py-3 rounded-lg bg-[#EB7900] text-white text-[13px] font-bold no-underline whitespace-nowrap hover:bg-[#d96e00] transition"
-                >
-                  Practice for free
-                </Link>
+                {hasCompletedWithoutResult ? (
+                  <>
+                    <Link
+                      to="/dashboard"
+                      className="px-6 py-3 rounded-lg bg-[#EB7900] text-white text-[13px] font-bold no-underline whitespace-nowrap"
+                    >
+                      Back to dashboard
+                    </Link>
+                    <Link
+                      to="/book"
+                      className="px-6 py-3 rounded-lg bg-white text-[#232d3f] border border-[#dde2e7] text-[13px] font-bold no-underline whitespace-nowrap hover:border-[#EB7900] transition"
+                    >
+                      Purchase a test
+                    </Link>
+                  </>
+                ) : (
+                  <>
+                    <Link
+                      to="/book"
+                      className="px-6 py-3 rounded-lg bg-[#EB7900] text-white text-[13px] font-bold no-underline whitespace-nowrap"
+                    >
+                      Purchase a test
+                    </Link>
+                    <Link
+                      to="/practice"
+                      className="px-6 py-3 rounded-lg bg-[#EB7900] text-white text-[13px] font-bold no-underline whitespace-nowrap hover:bg-[#d96e00] transition"
+                    >
+                      Practice for free
+                    </Link>
+                  </>
+                )}
               </div>
             </div>
           </>
@@ -270,7 +448,7 @@ export default function Results() {
                         <div>
                           <div className="flex items-center gap-2 mb-1">
                             <span className="text-[15px] font-black text-[#232d3f]">
-                              {enrolments[i]?.product?.name || 'IDP English Test'}
+                              {r.productName}
                             </span>
                             {r.cancelled ? (
                               <span className="text-[11px] font-black px-2.25 py-0.75 rounded-full bg-[#fce4ec] text-[#a61f1f] border border-[#e58d8d]">
@@ -458,24 +636,26 @@ export default function Results() {
             </div>
 
             {/* Detail panel */}
-            <div className="bg-white rounded-[16px] border-[1.5px] border-[#dde2e7] px-8 py-7 mb-5">
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 mb-6">
-                <h2 className="text-[18px] font-black text-[#232d3f]">
-                  {skill.skill}
-                </h2>
-                <span className="text-[13px] font-bold px-3 py-1 rounded-full bg-[#fff3ea] text-[#EB7900] border-[1.5px] border-[#EB79000040]">
-                  {skill.cefr} — {CEFR_DESC[skill.cefr] ?? 'Not available'}
-                </span>
+            {skill && (
+              <div className="bg-white rounded-[16px] border-[1.5px] border-[#dde2e7] px-8 py-7 mb-5">
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 mb-6">
+                  <h2 className="text-[18px] font-black text-[#232d3f]">
+                    {skill.skill}
+                  </h2>
+                  <span className="text-[13px] font-bold px-3 py-1 rounded-full bg-[#fff3ea] text-[#EB7900] border-[1.5px] border-[#EB79000040]">
+                    {skill.cefr} — {CEFR_DESC[skill.cefr] ?? 'Not available'}
+                  </span>
+                </div>
+                <div>
+                  <p className="text-[13px] font-bold text-[#55657b] uppercase tracking-[0.06em] mb-3">
+                    Feedback
+                  </p>
+                  <p className="text-[14px] text-[#55657b] leading-relaxed">
+                    {skill.feedback}
+                  </p>
+                </div>
               </div>
-              <div>
-                <p className="text-[13px] font-bold text-[#55657b] uppercase tracking-[0.06em] mb-3">
-                  Feedback
-                </p>
-                <p className="text-[14px] text-[#55657b] leading-relaxed">
-                  {skill.feedback}
-                </p>
-              </div>
-            </div>
+            )}
 
             {/* Additional Results Service */}
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-6 px-6 py-5 rounded-[16px] bg-[#232d3f] text-white">

@@ -34,7 +34,7 @@ export async function markGuideSeen(): Promise<void> {
       hasSeenGuide: true,
     };
 
-    await EnrolmentService.updateTestTaker(updateData as any);
+    await EnrolmentService.updateTestTaker(updateData);
   } catch (error) {
     // Silent failure - modal closes gracefully
   }

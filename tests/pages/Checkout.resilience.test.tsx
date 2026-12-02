@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -45,6 +46,37 @@ const PRODUCT = {
   fees: [{ country: 'AUS', currency: 'AUD', basePrice: 89 }],
 };
 
+interface PreEffectStatusSnapshot {
+  role: string | null;
+  ariaLive: string | null;
+  ariaBusy: string | null;
+  text: string | null;
+}
+
+function PreEffectStatusProbe({
+  snapshotRef,
+  children,
+}: {
+  snapshotRef: { current: PreEffectStatusSnapshot | null };
+  children: React.ReactNode;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const statusEl = containerRef.current?.querySelector('[role="status"]');
+    snapshotRef.current = statusEl
+      ? {
+          role: statusEl.getAttribute('role'),
+          ariaLive: statusEl.getAttribute('aria-live'),
+          ariaBusy: statusEl.getAttribute('aria-busy'),
+          text: statusEl.textContent,
+        }
+      : null;
+  }, [snapshotRef]);
+
+  return <div ref={containerRef}>{children}</div>;
+}
+
 function renderCheckout(state: unknown) {
   mockLocation.state = state;
   return render(
@@ -83,6 +115,42 @@ describe('Checkout resilience (MSP-332)', () => {
     expect(mockCreatePaymentSession).toHaveBeenCalledWith('enrol-123');
   });
 
+  it('delegates Promotion Code handling to Stripe Embedded Checkout without a custom voucher input or positive-amount pay button', async () => {
+    renderCheckout({ product: PRODUCT });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stripe-embedded-checkout')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByLabelText(/promo|voucher|coupon|discount/i)).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/promo|voucher|coupon|discount/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^pay\s+\$/i })).not.toBeInTheDocument();
+  });
+
+  it('announces loading status politely and moves focus to role="alert" on error', async () => {
+    let rejectEnrol: ((err: unknown) => void) | undefined;
+    mockCreateEnrolment.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectEnrol = reject;
+        })
+    );
+
+    renderCheckout({ product: PRODUCT });
+
+    const statusRegion = screen.getByRole('status');
+    expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    expect(statusRegion).toHaveAttribute('aria-busy', 'true');
+    expect(statusRegion).toHaveTextContent(/setting up your test purchase/i);
+
+    rejectEnrol?.(new ApiError(500, 'Internal Server Error', 'Backend down'));
+
+    const alertRegion = await screen.findByRole('alert');
+    expect(alertRegion).toHaveTextContent(/payment service unavailable/i);
+    expect(alertRegion).toHaveAccessibleName(/payment service unavailable/i);
+    expect(alertRegion).toHaveFocus();
+  });
+
   it('prevents duplicate enrolment or session creation on refresh when enrolmentId already exists in state', async () => {
     renderCheckout({ product: PRODUCT, enrolmentId: 'enrol-existing' });
 
@@ -116,6 +184,9 @@ describe('Checkout resilience (MSP-332)', () => {
         'href',
         'mailto:support@idpenglishtest.com'
       );
+      expect(
+        screen.getByRole('button', { name: /sign in to primary account/i })
+      ).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /go to dashboard/i })).toBeInTheDocument();
       expect(mockCreatePaymentSession).not.toHaveBeenCalled();
     }
@@ -377,5 +448,94 @@ describe('Checkout resilience (MSP-332)', () => {
     });
     run4.unmount();
     rejectSession?.(new Error('late session error'));
+  });
+
+  it('displays calm non-error styling for 409 already-paid fallback and Sign in again on 401', async () => {
+    mockCreatePaymentSession.mockRejectedValueOnce(
+      new ApiError(409, 'Conflict', 'The enrolment is already paid')
+    );
+
+    const runAlreadyPaid = renderCheckout({ product: PRODUCT });
+    const alreadyPaidAlert = await screen.findByRole('alert');
+    expect(alreadyPaidAlert).toHaveTextContent(/payment already completed/i);
+    expect(alreadyPaidAlert.className).not.toContain('bg-surface-error-light');
+    runAlreadyPaid.unmount();
+
+    mockCreateEnrolment.mockRejectedValueOnce(
+      new ApiError(401, 'Unauthorized', 'Token expired')
+    );
+
+    renderCheckout({ product: PRODUCT });
+    expect(await screen.findByRole('heading', { name: /session expired/i })).toBeInTheDocument();
+    const signInBtn = screen.getByRole('button', { name: /sign in again/i });
+    await userEvent.click(signInBtn);
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith('/signin', { replace: true });
+    });
+  });
+
+  it('renders accessible aria-busy="true" fallback on pre-effect initial render when selectedProduct is null', () => {
+    mockLocation.state = { product: PRODUCT, enrolmentId: 'enrol-pre-effect' };
+    const snapshotRef: { current: PreEffectStatusSnapshot | null } = { current: null };
+
+    render(
+      <MemoryRouter initialEntries={['/checkout']}>
+        <PreEffectStatusProbe snapshotRef={snapshotRef}>
+          <Checkout />
+        </PreEffectStatusProbe>
+      </MemoryRouter>
+    );
+
+    expect(snapshotRef.current).toEqual({
+      role: 'status',
+      ariaLive: 'polite',
+      ariaBusy: 'true',
+      text: 'Loading...',
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(/checkout already started/i);
+  });
+
+  it('keeps aria-busy="true" loading status active while loadStripe initialization is pending', async () => {
+    const { loadStripe } = await import('@stripe/stripe-js');
+    let resolveStripe: ((value: Awaited<ReturnType<typeof loadStripe>>) => void) | undefined;
+    jest.mocked(loadStripe).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStripe = resolve;
+        })
+    );
+
+    renderCheckout({ product: PRODUCT });
+
+    await waitFor(() => {
+      expect(loadStripe).toHaveBeenCalledWith('pk_test_123');
+    });
+
+    const statusRegion = screen.getByRole('status');
+    expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    expect(statusRegion).toHaveAttribute('aria-busy', 'true');
+    expect(statusRegion).toHaveTextContent(/setting up your test purchase/i);
+    expect(screen.queryByText(/initializing payment form/i)).not.toBeInTheDocument();
+
+    resolveStripe?.({
+      elements: jest.fn().mockReturnValue({}),
+    } as unknown as Awaited<ReturnType<typeof loadStripe>>);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stripe-embedded-checkout')).toBeInTheDocument();
+    });
+  });
+
+  it('navigates to /book when Back to test selection is clicked on missing-product error', async () => {
+    renderCheckout(null);
+
+    expect(
+      await screen.findByRole('heading', { name: /failed to load checkout/i })
+    ).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /back to test selection/i }));
+
+    expect(mockNavigate).toHaveBeenCalledWith('/book', { replace: true });
+    expect(mockCreateEnrolment).not.toHaveBeenCalled();
   });
 });

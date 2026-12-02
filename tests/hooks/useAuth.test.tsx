@@ -44,7 +44,8 @@ const mockedHubListen = jest.mocked(Hub.listen);
 
 describe('AuthProvider', () => {
   const TestComponent = () => {
-    const { user, isAuthenticated, isLoading, signOut, refreshAuth } = useAuth();
+    const { user, isAuthenticated, isLoading, signOut, refreshAuth, setAuthenticatedUser } =
+      useAuth();
     return (
       <div>
         <span data-testid="mock-user">{user ? user.username : 'no-user'}</span>
@@ -56,6 +57,15 @@ describe('AuthProvider', () => {
         </button>
         <button data-testid="mock-refresh" onClick={refreshAuth}>
           Refresh
+        </button>
+        <button
+          data-testid="mock-set-user"
+          onClick={() => setAuthenticatedUser({ userId: 'direct-1', username: 'direct@example.com' })}
+        >
+          Set User
+        </button>
+        <button data-testid="mock-clear-user" onClick={() => setAuthenticatedUser(null)}>
+          Clear User
         </button>
       </div>
     );
@@ -439,6 +449,133 @@ describe('AuthProvider', () => {
           render(<TestComponent />);
         });
       }).toThrow('useAuth must be used within an AuthProvider');
+    });
+  });
+
+  describe('session error and state recovery edge cases', () => {
+    it('treats rejected fetchAuthSession during initialization as unauthenticated', async () => {
+      mockedFetchAuthSession.mockRejectedValueOnce(new Error('Token storage corrupt'));
+
+      renderWithProvider();
+
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-user')).toHaveTextContent('no-user');
+        expect(screen.getByTestId('mock-is-authenticated')).toHaveTextContent('unauthenticated');
+      });
+    });
+
+    it('clears auth state when session has a token but getCurrentUser returns null', async () => {
+      mockedFetchAuthSession.mockResolvedValueOnce({
+        tokens: { accessToken: createMockJWT() },
+      });
+      mockedGetCurrentUser.mockResolvedValueOnce(null);
+
+      renderWithProvider();
+
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-user')).toHaveTextContent('no-user');
+        expect(screen.getByTestId('mock-is-authenticated')).toHaveTextContent('unauthenticated');
+      });
+    });
+
+    it('recovers to unauthenticated when Hub signedIn fails to fetch user', async () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const mockUser = { userId: '123', username: 'test@example.com' };
+      mockedFetchAuthSession.mockResolvedValueOnce({
+        tokens: { accessToken: createMockJWT() },
+      });
+      mockedGetCurrentUser.mockResolvedValueOnce(mockUser);
+
+      renderWithProvider();
+
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-is-authenticated')).toHaveTextContent('authenticated');
+      });
+
+      mockedGetCurrentUser.mockRejectedValueOnce(new Error('Network timeout'));
+
+      await act(async () => {
+        const callback = mockedHubListen.mock.calls[0][1];
+        await callback({ channel: 'auth', payload: { event: 'signedIn' } });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-user')).toHaveTextContent('no-user');
+        expect(screen.getByTestId('mock-is-authenticated')).toHaveTextContent('unauthenticated');
+      });
+      expect(errorSpy).toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it('clears user state when refreshAuth returns null', async () => {
+      const mockUser = { userId: '123', username: 'test@example.com' };
+      mockedFetchAuthSession.mockResolvedValueOnce({
+        tokens: { accessToken: createMockJWT() },
+      });
+      mockedGetCurrentUser.mockResolvedValueOnce(mockUser);
+
+      renderWithProvider();
+
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-is-authenticated')).toHaveTextContent('authenticated');
+      });
+
+      mockedGetCurrentUser.mockResolvedValueOnce(null);
+      act(() => {
+        screen.getByTestId('mock-refresh').click();
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-user')).toHaveTextContent('no-user');
+        expect(screen.getByTestId('mock-is-authenticated')).toHaveTextContent('unauthenticated');
+      });
+    });
+
+    it('supports setAuthenticatedUser for setting and clearing user directly', async () => {
+      renderWithProvider();
+
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-is-authenticated')).toHaveTextContent('unauthenticated');
+      });
+
+      act(() => {
+        screen.getByTestId('mock-set-user').click();
+      });
+      expect(screen.getByTestId('mock-user')).toHaveTextContent('direct@example.com');
+      expect(screen.getByTestId('mock-is-authenticated')).toHaveTextContent('authenticated');
+
+      act(() => {
+        screen.getByTestId('mock-clear-user').click();
+      });
+      expect(screen.getByTestId('mock-user')).toHaveTextContent('no-user');
+      expect(screen.getByTestId('mock-is-authenticated')).toHaveTextContent('unauthenticated');
+    });
+
+    it('logs and rethrows when signOut fails', async () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const signOutErr = new Error('Cognito revoke failed');
+      mockedSignOut.mockRejectedValueOnce(signOutErr);
+
+      let capturedSignOut: (() => Promise<void>) | undefined;
+      const SignOutSpy = () => {
+        const { signOut } = useAuth();
+        capturedSignOut = signOut;
+        return null;
+      };
+
+      render(
+        <AuthProvider>
+          <SignOutSpy />
+        </AuthProvider>
+      );
+
+      await waitFor(() => {
+        expect(capturedSignOut).toBeDefined();
+      });
+
+      await expect(capturedSignOut?.()).rejects.toThrow('Cognito revoke failed');
+      expect(errorSpy).toHaveBeenCalled();
+      errorSpy.mockRestore();
     });
   });
 });

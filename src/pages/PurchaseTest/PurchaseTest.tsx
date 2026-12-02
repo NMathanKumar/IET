@@ -1,11 +1,28 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { getProducts } from '@services/product';
-import { getEnrolments } from '@services/enrolment';
+import { createPaymentSession, getEnrolments, retryFailedPayment } from '@services/enrolment';
+import { PaymentStatus } from '@services/enrolment/types/shared.types';
 import type { Product } from '@types';
 import type { Enrolment } from '@services/enrolment';
+import { Alert } from '@components/common/Alert';
+import { Button } from '@components/common/Button';
 import DuplicatePurchaseWarningModal from '@components/DuplicatePurchaseWarningModal/DuplicatePurchaseWarningModal';
-import { getTestWindowStatus, isPaymentCompleted } from '@utils/paymentErrors';
+import PaymentErrorActions from '@components/PaymentErrorActions';
+import PaymentFailureCard from '@components/PaymentFailureCard';
+import {
+  PENDING_ENROLMENT_KEY,
+  findExistingUnpaidEnrolmentForProduct,
+  formatDisplayDate,
+  getPaymentErrorGuidance,
+  getTestWindowStatus,
+  isPaymentCompleted,
+  isRetryDisabledForError,
+  mapPaymentApiError,
+  resolveLastAttemptDate,
+  toCheckoutProduct,
+  type PaymentUiError,
+} from '@utils/paymentErrors';
 
 const faqs = [
   { q: 'How long is the test?', a: '~80 minutes, uninterrupted. Four skills: Reading, Listening, Writing, and Speaking in one sitting.' },
@@ -24,13 +41,14 @@ const PRACTICE_FEATURES = [
 
 /** Returns true when the enrolment is paid and the test has not yet been taken / window not expired. */
 function isPaidAndUntaken(enrolment: Enrolment): boolean {
-  if (enrolment.status !== 'CONFIRMED') return false;
   if (!isPaymentCompleted(enrolment)) return false;
-  const { closeDate, isExpired } = getTestWindowStatus(
-    enrolment.testWindow?.closesOn,
-    enrolment.enrolmentDateTime
+  if (enrolment.status === 'COMPLETED') return false;
+  const { isExpired, hasInvalidOrMissingExpiry } = getTestWindowStatus(
+    enrolment.testWindow,
+    enrolment.status,
+    new Date()
   );
-  return closeDate !== null && !isExpired;
+  return !isExpired && !hasInvalidOrMissingExpiry;
 }
 
 export default function PurchaseTest() {
@@ -38,39 +56,86 @@ export default function PurchaseTest() {
   const [openFaq, setOpenFaq] = useState<number | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+  const [productsError, setProductsError] = useState<PaymentUiError | null>(null);
+  const [enrolments, setEnrolments] = useState<Enrolment[]>([]);
   const [existingEnrolment, setExistingEnrolment] = useState<Enrolment | null>(null);
   const [showDuplicateWarning, setShowDuplicateWarning] = useState(false);
+  const [enrolmentCheckDone, setEnrolmentCheckDone] = useState(false);
+  const [ctaSubmitting, setCtaSubmitting] = useState(false);
+  const [recoveryCardBusy, setRecoveryCardBusy] = useState(false);
+  const [ctaError, setCtaError] = useState<PaymentUiError | null>(null);
+  const [terminalCardError, setTerminalCardError] = useState<PaymentUiError | null>(null);
+  const [purchaseBlockedByLimit, setPurchaseBlockedByLimit] = useState(false);
+  const [paidRecoveryEnrolment, setPaidRecoveryEnrolment] = useState<Enrolment | null>(null);
+  const isMountedRef = useRef(true);
+  const ctaInFlightRef = useRef(false);
+  const ctaErrorRef = useRef<HTMLDivElement>(null);
+  const paidRecoveryRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const fetchProducts = async () => {
-      try {
-        setLoading(true);
-        const fetchedProducts = await getProducts();
-        setProducts(fetchedProducts);
-      } catch (err) {
-        console.error('Failed to fetch products:', err);
-        setError('Failed to load products. Please try again.');
-      } finally {
-        setLoading(false);
-      }
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
     };
-
-    fetchProducts();
   }, []);
 
-  // Check for an existing paid, untaken test so we can warn before checkout
+  useEffect(() => {
+    if (ctaError) {
+      ctaErrorRef.current?.focus();
+    }
+  }, [ctaError]);
+
+  useEffect(() => {
+    if (paidRecoveryEnrolment) {
+      paidRecoveryRef.current?.focus();
+    }
+  }, [paidRecoveryEnrolment]);
+
+  const fetchProducts = async () => {
+    try {
+      setLoading(true);
+      setProductsError(null);
+      const fetchedProducts = await getProducts();
+      if (isMountedRef.current) {
+        setProducts(fetchedProducts);
+      }
+    } catch (err) {
+      console.error('Failed to fetch products:', err);
+      if (isMountedRef.current) {
+        setProductsError(mapPaymentApiError(err));
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    void fetchProducts();
+  }, []);
+
+  // Check for existing paid untaken tests (MSP-2860) and unpaid enrolments (T23 / R4.1)
   useEffect(() => {
     const checkExistingEnrolment = async () => {
       try {
-        const enrolments = await getEnrolments();
-        const paid = (enrolments ?? []).find(isPaidAndUntaken) ?? null;
+        const fetched = (await getEnrolments()) ?? [];
+        if (!isMountedRef.current) {
+          return;
+        }
+
+        setEnrolments(fetched);
+        const paid = fetched.find(isPaidAndUntaken) ?? null;
         setExistingEnrolment(paid);
         if (paid) {
           setShowDuplicateWarning(true);
         }
       } catch {
         // Non-blocking — if the check fails (e.g. not yet logged in), proceed normally
+      } finally {
+        if (isMountedRef.current) {
+          setEnrolmentCheckDone(true);
+        }
       }
     };
 
@@ -86,7 +151,38 @@ export default function PurchaseTest() {
   if (loading) {
     return (
       <div className="max-w-[900px] mx-auto pb-12">
-        <p className="text-slate text-center py-8">Loading products...</p>
+        <p role="status" aria-live="polite" className="text-slate text-center py-8">Loading products...</p>
+      </div>
+    );
+  }
+
+  if (productsError) {
+    const productGuidance = getPaymentErrorGuidance(productsError);
+    return (
+      <div className="max-w-[900px] mx-auto pb-12">
+        <div
+          role="alert"
+          className="bg-surface-error-light border-2 border-surface-error-light rounded-2xl p-6 md:p-8"
+        >
+          <h2 className="text-[18px] font-black text-brand-red mb-2">{productsError.title}</h2>
+          <p className={`text-[14px] text-brand-red ${productGuidance ? 'mb-2' : 'mb-4'}`}>
+            {productsError.message}
+          </p>
+          {productGuidance && <p className="text-[13px] text-slate mb-4">{productGuidance}</p>}
+          <div className="flex flex-wrap items-center gap-3">
+            {!isRetryDisabledForError(productsError) && (
+              <Button variant="primary" size="medium" onClick={() => void fetchProducts()}>
+                Try again
+              </Button>
+            )}
+            <PaymentErrorActions
+              kind={productsError.kind}
+              showDashboardLink
+              showSupportLink={productsError.kind === 'duplicate-account'}
+              className="flex flex-wrap items-center gap-3"
+            />
+          </div>
+        </div>
       </div>
     );
   }
@@ -94,7 +190,7 @@ export default function PurchaseTest() {
   if (!displayProduct) {
     return (
       <div className="max-w-[900px] mx-auto pb-12">
-        <p className="text-slate text-center py-8">No products available.</p>
+        <p role="status" aria-live="polite" className="text-slate text-center py-8">No products available.</p>
       </div>
     );
   }
@@ -109,6 +205,134 @@ export default function PurchaseTest() {
     console.log('🎯 [PurchaseTest] Navigating to checkout with product:', displayProduct.id);
   };
 
+  const handleAlreadyPaidRecovery = async (
+    enrolmentId: string,
+    fallbackError?: PaymentUiError
+  ): Promise<boolean> => {
+    if (sessionStorage.getItem(PENDING_ENROLMENT_KEY) === enrolmentId) {
+      sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
+    }
+
+    try {
+      const refreshed = (await getEnrolments()) ?? [];
+      if (!isMountedRef.current) {
+        return false;
+      }
+
+      setEnrolments(refreshed);
+      setExistingEnrolment(refreshed.find(isPaidAndUntaken) ?? null);
+
+      const refreshedEnrolment = refreshed.find((e) => e.id === enrolmentId) ?? null;
+      if (refreshedEnrolment && isPaymentCompleted(refreshedEnrolment)) {
+        setCtaError(null);
+        setPaidRecoveryEnrolment(refreshedEnrolment);
+        return true;
+      }
+    } catch {
+      if (!isMountedRef.current) {
+        return false;
+      }
+    }
+
+    if (fallbackError) {
+      setCtaError(fallbackError);
+    }
+    return false;
+  };
+
+  const handleContinueUnpaidEnrolment = async (enrolment: Enrolment) => {
+    if (
+      ctaInFlightRef.current ||
+      recoveryCardBusy ||
+      isPurchaseBlocked ||
+      isRetryDisabledForError(ctaError) ||
+      isRetryDisabledForError(terminalCardError)
+    ) {
+      return;
+    }
+
+    if (isPaymentCompleted(enrolment)) {
+      setPaidRecoveryEnrolment(enrolment);
+      return;
+    }
+
+    const currentStatus = enrolment.payment?.status;
+    // Decision 2: never call /payments or resume a PENDING session from /book.
+    if (currentStatus === PaymentStatus.PENDING) {
+      return;
+    }
+
+    ctaInFlightRef.current = true;
+    setCtaSubmitting(true);
+    setCtaError(null);
+    setPaidRecoveryEnrolment(null);
+
+    try {
+      const session =
+        currentStatus === PaymentStatus.FAILED
+          ? await retryFailedPayment(enrolment.id, 'retry-same-card', currentStatus)
+          : await createPaymentSession(enrolment.id);
+
+      if (!isMountedRef.current) {
+        return;
+      }
+
+      if (!session?.clientSecret || !session?.publishableKey) {
+        setCtaError(mapPaymentApiError(null));
+        return;
+      }
+
+      const targetEnrolmentId = session.enrolmentId || enrolment.id;
+      sessionStorage.setItem(PENDING_ENROLMENT_KEY, targetEnrolmentId);
+      navigate('/checkout', {
+        state: {
+          enrolmentId: targetEnrolmentId,
+          paymentSession: session,
+          product: toCheckoutProduct(enrolment.product ?? displayProduct, enrolment.payment),
+          isRecovery: true,
+        },
+      });
+    } catch (err) {
+      if (!isMountedRef.current) {
+        return;
+      }
+
+      const mapped = mapPaymentApiError(err);
+      if (mapped.kind === 'already-paid') {
+        await handleAlreadyPaidRecovery(enrolment.id, mapped);
+        return;
+      }
+      setCtaError(mapped);
+    } finally {
+      ctaInFlightRef.current = false;
+      if (isMountedRef.current) {
+        setCtaSubmitting(false);
+      }
+    }
+  };
+
+  const unpaidEnrolment = findExistingUnpaidEnrolmentForProduct(enrolments, displayProduct.id);
+  const unpaidStatus = unpaidEnrolment?.payment?.status;
+  const isUnpaidFailed = unpaidStatus === PaymentStatus.FAILED;
+  const isUnpaidPending = unpaidStatus === PaymentStatus.PENDING;
+  const isUnpaidExpired = unpaidStatus === PaymentStatus.EXPIRED;
+  const unpaidLastAttemptLabel = unpaidEnrolment
+    ? formatDisplayDate(
+        resolveLastAttemptDate(unpaidEnrolment.payment, unpaidEnrolment.enrolmentDateTime)
+      )
+    : null;
+  const isPurchaseBlocked = ctaError?.kind === 'purchase-limit' || purchaseBlockedByLimit;
+  const isDuplicateAccountBlocked =
+    ctaError?.kind === 'duplicate-account' ||
+    terminalCardError?.kind === 'duplicate-account';
+  const isCtaRetryDisabled =
+    ctaSubmitting ||
+    recoveryCardBusy ||
+    isPurchaseBlocked ||
+    isRetryDisabledForError(ctaError) ||
+    isRetryDisabledForError(terminalCardError);
+  const ctaGuidance = getPaymentErrorGuidance(ctaError);
+
   return (
     <>
       {/* Duplicate purchase warning modal */}
@@ -121,10 +345,150 @@ export default function PurchaseTest() {
         />
       )}
       <div className="max-w-[900px] mx-auto pb-12">
-        {/* Error State */}
-        {error && (
-          <div className="text-red-500 text-center py-4">
-            {error}
+        {/* Paid confirmation after 409 refresh */}
+        {paidRecoveryEnrolment && (
+          <div ref={paidRecoveryRef} tabIndex={-1} className="mb-6 outline-none">
+            <Alert variant="success" title="Payment already completed" closeable={false}>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <p className="m-0">
+                  Your payment for this test has already been confirmed. No duplicate charge or new enrolment was created.
+                </p>
+                <Link
+                  to="/dashboard"
+                  className="inline-flex items-center justify-center min-h-10 px-4 py-2 rounded-lg bg-brand-primary text-white text-xs font-bold leading-5 no-underline whitespace-nowrap shrink-0 self-start sm:self-center transition-colors hover:bg-brand-primary-hover"
+                >
+                  Go to dashboard →
+                </Link>
+              </div>
+            </Alert>
+          </div>
+        )}
+
+        {/* Unpaid enrolment banners (FAILED / PENDING / EXPIRED / unstarted payment) */}
+        {unpaidEnrolment && isUnpaidFailed && (
+          <div className="bg-white rounded-lg border border-brand-primary/40 px-7 py-5 mb-6">
+            <div>
+              <h2 className="text-lg font-bold text-text-primary leading-7">
+                {unpaidEnrolment.product?.name || displayProduct.name}
+              </h2>
+              <p className="text-sm text-text-secondary leading-5 pt-1 mb-0">
+                {unpaidLastAttemptLabel ? `Last attempt ${unpaidLastAttemptLabel} · ` : ''}
+                Payment failed
+              </p>
+            </div>
+            <PaymentFailureCard
+              enrolmentId={unpaidEnrolment.id}
+              paymentReference={unpaidEnrolment.id}
+              product={unpaidEnrolment.product ?? displayProduct}
+              payment={unpaidEnrolment.payment}
+              paymentStatus={unpaidEnrolment.payment?.status}
+              onAlreadyPaid={(enrolmentId) => handleAlreadyPaidRecovery(enrolmentId)}
+              onPurchaseLimitReached={() => setPurchaseBlockedByLimit(true)}
+              onSubmittingChange={setRecoveryCardBusy}
+              onTerminalError={setTerminalCardError}
+              externalDisabled={
+                ctaSubmitting || isPurchaseBlocked || isRetryDisabledForError(ctaError)
+              }
+              embedded
+            />
+          </div>
+        )}
+
+        {unpaidEnrolment && isUnpaidPending && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-white rounded-lg border border-brand-primary/40 px-7 py-5 mb-6"
+          >
+            <div>
+              <h2 className="text-lg font-bold text-text-primary leading-7">
+                {unpaidEnrolment.product?.name || displayProduct.name}
+              </h2>
+              <p className="text-sm text-text-secondary leading-5 pt-1 mb-0">
+                {unpaidLastAttemptLabel ? `Last attempt ${unpaidLastAttemptLabel} · ` : ''}
+                Payment pending
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5 p-4 mt-3 bg-surface-warning-light border border-accent-yellow rounded-md">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-text-primary mb-1">
+                  Your previous payment is still pending
+                </p>
+                <p className="text-xs text-text-secondary mb-0">
+                  Your previous test payment hasn&apos;t finished processing yet. Check your Dashboard for the latest status, or start a separate purchase below.
+                </p>
+              </div>
+              <Link
+                to="/dashboard"
+                className="inline-flex items-center justify-center min-h-10 px-4 py-2 rounded-lg bg-brand-primary text-white text-xs font-bold leading-5 no-underline whitespace-nowrap shrink-0 self-start sm:self-center transition-colors hover:bg-brand-primary-hover"
+              >
+                Check on dashboard →
+              </Link>
+            </div>
+          </div>
+        )}
+
+        {unpaidEnrolment && !isUnpaidFailed && !isUnpaidPending && (
+          <div className="bg-white rounded-lg border border-brand-primary/40 px-7 py-5 mb-6">
+            <div>
+              <h2 className="text-lg font-bold text-text-primary leading-7">
+                {unpaidEnrolment.product?.name || displayProduct.name}
+              </h2>
+              <p className="text-sm text-text-secondary leading-5 pt-1 mb-0">
+                {unpaidLastAttemptLabel ? `Last attempt ${unpaidLastAttemptLabel} · ` : ''}
+                {isUnpaidExpired ? 'Payment session expired' : 'Payment not completed'}
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5 p-4 mt-3 bg-surface-warning-light border border-accent-yellow rounded-md">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-text-primary mb-1">
+                  {isUnpaidExpired
+                    ? 'Your previous checkout session expired'
+                    : 'Complete your test purchase'}
+                </p>
+                <p className="text-xs text-text-secondary mb-0">
+                  {isUnpaidExpired
+                    ? 'Start a new Stripe checkout session using your existing test purchase without creating a duplicate enrolment, or start a separate purchase below.'
+                    : 'Continue to Stripe Checkout using your existing test purchase without creating a duplicate enrolment, or start a separate purchase below.'}
+                </p>
+              </div>
+              <Button
+                variant="primary"
+                size="medium"
+                className="shrink-0 whitespace-nowrap self-start sm:self-center"
+                disabled={isCtaRetryDisabled}
+                aria-busy={ctaSubmitting}
+                aria-describedby={ctaError ? 'book-cta-error' : undefined}
+                onClick={() => handleContinueUnpaidEnrolment(unpaidEnrolment)}
+              >
+                {isUnpaidExpired ? 'Restart payment →' : 'Complete payment →'}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {ctaError && (
+          <div ref={ctaErrorRef} tabIndex={-1} className="mb-6 outline-none">
+            <Alert
+              id="book-cta-error"
+              variant={ctaError.kind === 'already-paid' ? 'info' : 'error'}
+              role="alert"
+              title={ctaError.title}
+              closeable={false}
+            >
+              <>
+                <p className={ctaGuidance ? 'm-0 mb-1.5 text-current' : 'm-0 text-current'}>
+                  {ctaError.message}
+                </p>
+                {ctaGuidance && <p className="m-0 text-xs text-slate">{ctaGuidance}</p>}
+                <PaymentErrorActions
+                  kind={ctaError.kind}
+                  reference={unpaidEnrolment?.id}
+                  showDashboardLink
+                  showSupportLink={ctaError.kind === 'duplicate-account'}
+                />
+              </>
+            </Alert>
           </div>
         )}
 
@@ -159,14 +523,69 @@ export default function PurchaseTest() {
                 </div>
               ))}
             </div>
-            <Link
-              to="/checkout"
-              state={{ product: displayProduct }}
-              className="block text-center w-full py-3 rounded-[10px] border-none bg-brand-primary text-white text-[14px] font-black no-underline hover:opacity-90 transition-opacity"
-              onClick={handlePurchaseClick}
-            >
-              Purchase Test →
-            </Link>
+            {!enrolmentCheckDone ? (
+              <button
+                type="button"
+                disabled
+                aria-busy="true"
+                className="block text-center w-full py-3 rounded-[10px] border-none bg-brand-primary text-white text-[14px] font-black opacity-60 cursor-not-allowed"
+              >
+                Checking existing purchases...
+              </button>
+            ) : paidRecoveryEnrolment ? (
+              <Link
+                to="/dashboard"
+                className="block text-center w-full py-3 rounded-[10px] border-none bg-brand-primary text-white text-[14px] font-black no-underline hover:opacity-90 transition-opacity"
+              >
+                Go to dashboard →
+              </Link>
+            ) : isPurchaseBlocked || isDuplicateAccountBlocked ? (
+              <div className="flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  disabled
+                  className="block text-center w-full py-3 rounded-[10px] border-none bg-brand-primary text-white text-[14px] font-black opacity-60 cursor-not-allowed"
+                >
+                  {isPurchaseBlocked ? 'Purchase limit reached' : 'Purchase unavailable'}
+                </button>
+                <Link
+                  to="/dashboard"
+                  className="block text-center w-full py-2.5 rounded-[10px] border-[1.5px] border-brand-primary bg-white text-brand-primary text-[14px] font-bold no-underline hover:bg-surface-brand transition-colors"
+                >
+                  View your tests on Dashboard →
+                </Link>
+              </div>
+            ) : unpaidEnrolment && isUnpaidFailed ? (
+              <div className="flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  disabled={isCtaRetryDisabled}
+                  aria-busy={ctaSubmitting}
+                  aria-describedby={ctaError ? 'book-cta-error' : undefined}
+                  onClick={() => handleContinueUnpaidEnrolment(unpaidEnrolment)}
+                  className="block text-center w-full py-3 rounded-[10px] border-none bg-brand-primary text-white text-[14px] font-black cursor-pointer hover:opacity-90 transition-opacity disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  Continue payment →
+                </button>
+                <Link
+                  to="/checkout"
+                  state={{ product: displayProduct }}
+                  className="block text-center w-full py-2.5 rounded-[10px] border-[1.5px] border-brand-primary bg-white text-brand-primary text-[14px] font-bold no-underline hover:bg-surface-brand transition-colors"
+                  onClick={handlePurchaseClick}
+                >
+                  Buy another test →
+                </Link>
+              </div>
+            ) : (
+              <Link
+                to="/checkout"
+                state={{ product: displayProduct }}
+                className="block text-center w-full py-3 rounded-[10px] border-none bg-brand-primary text-white text-[14px] font-black no-underline hover:opacity-90 transition-opacity"
+                onClick={handlePurchaseClick}
+              >
+                Purchase Test →
+              </Link>
+            )}
           </div>
 
           {/* Practice Card */}

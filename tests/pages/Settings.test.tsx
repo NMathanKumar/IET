@@ -136,6 +136,23 @@ describe('Settings', () => {
         expect(dobField.value).toBe('15 May 1990');
       });
     });
+
+    it('prefers backend profile.email over legacy contactEmail and Cognito fallback email', async () => {
+      mockGetTestTaker.mockResolvedValue({
+        givenName: 'Test',
+        familyName: 'User',
+        email: 'primary.be@example.com',
+        contactEmail: 'legacy.contact@example.com',
+        dateOfBirth: '1990-05-15',
+        hasSeenGuide: true,
+      });
+
+      renderPage();
+
+      await waitFor(() => {
+        expect(screen.getByLabelText(/email/i)).toHaveValue('primary.be@example.com');
+      });
+    });
   });
 
   describe('Password Tab', () => {

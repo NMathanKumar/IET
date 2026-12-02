@@ -1,7 +1,7 @@
 import { Modal } from '@components/common/Modal';
 import { Button } from '@components/common/Button';
 import type { Enrolment } from '@services/enrolment';
-import { formatDisplayDate, resolveTestWindowCloseDate } from '@utils/paymentErrors';
+import { formatDisplayDate, getTestWindowStatus } from '@utils/paymentErrors';
 
 interface DuplicatePurchaseWarningModalProps {
   isOpen: boolean;
@@ -16,12 +16,11 @@ export default function DuplicatePurchaseWarningModal({
   onGoToTest,
   onBuyAnother,
 }: DuplicatePurchaseWarningModalProps) {
-  const purchaseDate = formatDisplayDate(enrolment.enrolmentDateTime);
-  const windowCloseDate = resolveTestWindowCloseDate(
-    enrolment.testWindow?.closesOn,
-    enrolment.enrolmentDateTime
-  );
-  const expiryDate = formatDisplayDate(windowCloseDate);
+  const purchaseDate =
+    formatDisplayDate(enrolment.enrolmentDateTime) ??
+    formatDisplayDate(enrolment.payment?.receivedOn);
+  const windowStatus = getTestWindowStatus(enrolment.testWindow, enrolment.status);
+  const expiryDate = windowStatus.isOpened ? formatDisplayDate(windowStatus.closeDate) : null;
 
   return (
     <Modal
@@ -39,11 +38,13 @@ export default function DuplicatePurchaseWarningModal({
           ) : (
             <>You already have a purchased test</>
           )}
-          {expiryDate && (
+          {expiryDate ? (
             <>
               {' '}that is valid until{' '}
               <strong className="text-ink">{expiryDate}</strong>
             </>
+          ) : (
+            <> that is awaiting testing platform confirmation</>
           )}
           .
         </p>
@@ -51,7 +52,7 @@ export default function DuplicatePurchaseWarningModal({
         <div className="bg-surface-light rounded-[10px] p-4 flex flex-col gap-2">
           <div className="flex items-start gap-2 text-[13px] text-slate">
             <span className="text-brand-primary font-black mt-0.5">→</span>
-            <span>Your test is valid for <strong className="text-ink">21 days</strong> from the date of purchase.</span>
+            <span>Your test is valid for <strong className="text-ink">21 days</strong> once your registration is confirmed.</span>
           </div>
           <div className="flex items-start gap-2 text-[13px] text-slate">
             <span className="text-brand-primary font-black mt-0.5">→</span>

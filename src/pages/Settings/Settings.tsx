@@ -244,7 +244,7 @@ export default function Settings() {
   const details = {
     firstName: profile?.givenName || userProfile.firstName,
     lastName: profile?.familyName || userProfile.lastName,
-    email: (profile?.contactEmail || userProfile.email) as string,
+    email: (profile?.email || profile?.contactEmail || userProfile.email) as string,
     dateOfBirth: formatDateOfBirth(profile?.dateOfBirth) || FALLBACK_PROFILE.dateOfBirth,
   };
 

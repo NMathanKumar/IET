@@ -14,7 +14,7 @@ jest.mock('aws-amplify/auth', () => ({
   signUp: jest.fn(),
   signIn: jest.fn(),
   confirmSignUp: jest.fn(),
-  signOut: jest.fn(),
+  signOut: jest.fn(async () => undefined),
 }));
 
 // Mock aws-amplify/utils Hub to prevent event listener errors

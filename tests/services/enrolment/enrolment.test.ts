@@ -4,7 +4,11 @@
  */
 
 import { apiRequest } from '@services/apiClient';
-import { createEnrolment, getEnrolments } from '@services/enrolment/enrolment';
+import {
+  createEnrolment,
+  getEnrolments,
+  updateCheckInDetails,
+} from '@services/enrolment/enrolment';
 
 // Mock apiRequest
 jest.mock('@services/apiClient');
@@ -109,6 +113,75 @@ describe('Enrolment Service', () => {
       (apiRequest as any).mockRejectedValue(new Error('Not Found'));
 
       await expect(createEnrolment(mockRequest)).rejects.toThrow('Not Found');
+    });
+
+    it('should propagate 409 PURCHASE_LIMIT_REACHED structured conflict errors', async () => {
+      const limitError = Object.assign(new Error('Purchase limit reached'), {
+        status: 409,
+        code: 'PURCHASE_LIMIT_REACHED',
+        title: 'Test purchase limit reached',
+        nextEligibleAt: '2026-12-31T00:00:00.000Z',
+      });
+      jest.mocked(apiRequest).mockRejectedValue(limitError);
+
+      await expect(createEnrolment({ productId: 'product-123' })).rejects.toMatchObject({
+        status: 409,
+        code: 'PURCHASE_LIMIT_REACHED',
+        nextEligibleAt: '2026-12-31T00:00:00.000Z',
+      });
+    });
+  });
+
+  describe('updateCheckInDetails', () => {
+    const checkInPayload = {
+      countryOfResidence: 'AUS',
+      firstLanguage: 'en',
+      yearsOfEnglishEducation: 12,
+      resultCountry: 'AUS',
+    };
+
+    it('patches check-in details for an enrolment and returns updated enrolment', async () => {
+      const updated = {
+        id: 'enrol-123',
+        status: 'IN_PROGRESS',
+        checkInDetails: checkInPayload,
+      };
+      jest.mocked(apiRequest).mockResolvedValue({
+        data: updated,
+        status: 200,
+        statusText: 'OK',
+      });
+
+      const result = await updateCheckInDetails('enrol-123', checkInPayload);
+
+      expect(apiRequest).toHaveBeenCalledWith(
+        '/test-takers/v1/me/enrolments/enrol-123/check-in-details',
+        'PATCH',
+        checkInPayload
+      );
+      expect(result).toEqual(updated);
+    });
+
+    it('returns null when check-in details response has no data', async () => {
+      jest.mocked(apiRequest).mockResolvedValue({
+        data: null,
+        status: 200,
+        statusText: 'OK',
+      });
+
+      await expect(updateCheckInDetails('enrol-123', checkInPayload)).resolves.toBeNull();
+    });
+
+    it('propagates 401/404 API errors when saving check-in details fails', async () => {
+      jest.mocked(apiRequest).mockRejectedValueOnce(new Error('Unauthorized'));
+      await expect(updateCheckInDetails('enrol-123', checkInPayload)).rejects.toThrow(
+        'Unauthorized'
+      );
+
+      jest.mocked(apiRequest).mockRejectedValueOnce(new Error('Not Found'));
+      await expect(updateCheckInDetails('enrol-missing', checkInPayload)).rejects.toThrow(
+        'Not Found'
+      );
     });
   });
 

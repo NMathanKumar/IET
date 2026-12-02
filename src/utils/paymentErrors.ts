@@ -6,6 +6,7 @@ export const PURCHASE_LIMIT_REACHED_CODE = 'PURCHASE_LIMIT_REACHED';
 export const DUPLICATE_ACCOUNT_CODE = 'DUPLICATE_ACCOUNT';
 export const PENDING_ENROLMENT_KEY = 'pendingEnrolmentId';
 export const SUPPORT_EMAIL = 'support@idpenglishtest.com';
+const ALREADY_PAID_MESSAGE = 'the enrolment is already paid';
 
 export const COMMON_PAYMENT_FAILURE_REASONS = [
   'Card details entered incorrectly.',
@@ -15,9 +16,8 @@ export const COMMON_PAYMENT_FAILURE_REASONS = [
 ] as const;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_TEST_WINDOW_DAYS = 21;
 
-function parseValidDate(isoDateTime?: string): Date | null {
+function parseValidDate(isoDateTime?: string | null): Date | null {
   if (!isoDateTime) {
     return null;
   }
@@ -68,50 +68,54 @@ export function resolveLastAttemptDate(
 }
 
 /**
- * Resolve the authoritative test window close date from backend testWindow.closesOn.
- * When closesOn is omitted (undefined), falls back deterministically to 21 days after
- * enrolmentDateTime. Returns null if an explicit closesOn value is invalid or if no
- * valid enrolmentDateTime is available — never inventing an expiry from the current time.
+ * Resolve the authoritative test window close date from backend `testWindow.closesOn`.
+ * Never calculates or invents a window start/close date when the backend has not opened one.
  */
 export function resolveTestWindowCloseDate(
-  testWindowClosesOn: string | undefined,
-  enrolmentDateTime?: string,
-  windowDays = DEFAULT_TEST_WINDOW_DAYS
+  testWindowClosesOn: string | null | undefined
 ): Date | null {
-  if (testWindowClosesOn !== undefined) {
-    return parseValidDate(testWindowClosesOn);
-  }
-
-  const enrolmentDate = parseValidDate(enrolmentDateTime);
-  if (!enrolmentDate) {
-    return null;
-  }
-
-  return new Date(enrolmentDate.getTime() + windowDays * DAY_MS);
+  return parseValidDate(testWindowClosesOn);
 }
 
 export interface TestWindowStatus {
   closeDate: Date | null;
   daysLeft: number;
+  isOpened: boolean;
   isExpired: boolean;
   hasInvalidOrMissingExpiry: boolean;
 }
 
 /**
- * Evaluate the 21-day test validity window using the exact 24-hour ceiling rule.
- * Clamps remaining days at 0, marks deadline arrival (remainingMs <= 0) as expired,
- * and flags missing or invalid expiry dates without inventing a fallback date.
+ * Evaluate the backend-opened test validity window (`enrolment.testWindow`) using
+ * the 24-hour ceiling rule.
+ * When `testWindow` is omitted on a non-CONFIRMED enrolment (`isOpened: false`), never
+ * invents a start or close date from payment/enrolment timestamps.
+ * Flags missing windows on CONFIRMED enrolments or malformed window timestamps cleanly.
  */
 export function getTestWindowStatus(
-  testWindowClosesOn: string | undefined,
-  enrolmentDateTime?: string,
+  testWindow: Pick<NonNullable<Enrolment['testWindow']>, 'opensOn' | 'closesOn'> | null | undefined,
+  enrolmentStatus?: string,
   now: Date = new Date()
 ): TestWindowStatus {
-  const closeDate = resolveTestWindowCloseDate(testWindowClosesOn, enrolmentDateTime);
-  if (!closeDate) {
+  if (!testWindow) {
     return {
       closeDate: null,
       daysLeft: 0,
+      isOpened: false,
+      isExpired: false,
+      hasInvalidOrMissingExpiry: enrolmentStatus === 'CONFIRMED',
+    };
+  }
+
+  const closeDate = resolveTestWindowCloseDate(testWindow.closesOn);
+  const opensOnValid =
+    testWindow.opensOn === undefined || parseValidDate(testWindow.opensOn) !== null;
+
+  if (!closeDate || !opensOnValid) {
+    return {
+      closeDate: null,
+      daysLeft: 0,
+      isOpened: false,
       isExpired: false,
       hasInvalidOrMissingExpiry: true,
     };
@@ -122,6 +126,7 @@ export function getTestWindowStatus(
     return {
       closeDate,
       daysLeft: 0,
+      isOpened: true,
       isExpired: true,
       hasInvalidOrMissingExpiry: false,
     };
@@ -130,6 +135,7 @@ export function getTestWindowStatus(
   return {
     closeDate,
     daysLeft: Math.ceil(remainingMs / DAY_MS),
+    isOpened: true,
     isExpired: false,
     hasInvalidOrMissingExpiry: false,
   };
@@ -215,6 +221,82 @@ interface ExtractedErrorFields {
  */
 export function isPaymentCompleted(enrolment: Pick<Enrolment, 'payment'> | null | undefined): boolean {
   return enrolment?.payment?.status === 'COMPLETED';
+}
+
+function resolveUnpaidInitiationMs(enrolment: Enrolment): number {
+  const candidates = [
+    enrolment.payment?.createdOn,
+    enrolment.enrolmentDateTime,
+    enrolment.createdOn,
+  ];
+  let latestMs = 0;
+  for (const candidate of candidates) {
+    const parsed = parseValidDate(candidate);
+    if (parsed && parsed.getTime() > latestMs) {
+      latestMs = parsed.getTime();
+    }
+  }
+  return latestMs;
+}
+
+function resolveUnpaidModificationMs(enrolment: Enrolment): number {
+  const candidates = [enrolment.modifiedOn, enrolment.payment?.receivedOn];
+  let latestMs = 0;
+  for (const candidate of candidates) {
+    const parsed = parseValidDate(candidate);
+    if (parsed && parsed.getTime() > latestMs) {
+      latestMs = parsed.getTime();
+    }
+  }
+  return latestMs;
+}
+
+function getUnpaidStatusRank(status?: string): number {
+  switch (status) {
+    case 'PENDING':
+      return 3;
+    case 'FAILED':
+      return 2;
+    case 'EXPIRED':
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Deterministically select the best unpaid enrolment matching `productId` (or any
+ * unpaid enrolment when `productId` is omitted), independent of API array ordering.
+ * Uses only fields present in Enrolment/Payment: latest initiation timestamp
+ * (`payment.createdOn`, `enrolmentDateTime`, `createdOn`), recoverable status rank
+ * (`PENDING > FAILED > EXPIRED`), latest update timestamp (`modifiedOn`, `payment.receivedOn`),
+ * and `id` tie-breaker.
+ */
+export function findExistingUnpaidEnrolmentForProduct(
+  enrolments: Enrolment[],
+  productId?: string
+): Enrolment | null {
+  const candidates = enrolments.filter(
+    (enrolment) =>
+      !isPaymentCompleted(enrolment) && (!productId || enrolment.product?.id === productId)
+  );
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  return [...candidates].sort((a, b) => {
+    const byInitiation = resolveUnpaidInitiationMs(b) - resolveUnpaidInitiationMs(a);
+    if (byInitiation !== 0) return byInitiation;
+
+    const byStatus =
+      getUnpaidStatusRank(b.payment?.status) - getUnpaidStatusRank(a.payment?.status);
+    if (byStatus !== 0) return byStatus;
+
+    const byModified = resolveUnpaidModificationMs(b) - resolveUnpaidModificationMs(a);
+    if (byModified !== 0) return byModified;
+
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  })[0];
 }
 
 /**
@@ -342,19 +424,23 @@ export function mapPaymentApiError(error: unknown): PaymentUiError {
     return buildDuplicateAccountError();
   }
 
-  if (status === 409) {
-    if (code === PURCHASE_LIMIT_REACHED_CODE) {
-      const nextEligibleDateLabel = formatLocalDateDDMMYYYY(nextEligibleAt) ?? undefined;
-      return {
-        kind: 'purchase-limit',
-        title: title || 'Test purchase limit reached',
-        message: formatPurchaseLimitMessage(rawMessage, nextEligibleAt),
-        nextEligibleDateLabel,
-        canStartNewPurchase: false,
-      };
-    }
+  if (
+    code === PURCHASE_LIMIT_REACHED_CODE &&
+    (status === undefined || status === 409)
+  ) {
+    const nextEligibleDateLabel = formatLocalDateDDMMYYYY(nextEligibleAt) ?? undefined;
+    return {
+      kind: 'purchase-limit',
+      title: title?.trim() || 'Test purchase limit reached',
+      message: formatPurchaseLimitMessage(rawMessage, nextEligibleAt),
+      nextEligibleDateLabel,
+      canStartNewPurchase: false,
+    };
+  }
 
-    if (!code) {
+  if (status === 409) {
+    const normalizedMessage = rawMessage?.trim().toLowerCase().replace(/\.$/, '');
+    if (!code && normalizedMessage === ALREADY_PAID_MESSAGE) {
       return {
         kind: 'already-paid',
         title: 'Payment already completed',
@@ -435,6 +521,50 @@ export function mapPaymentApiError(error: unknown): PaymentUiError {
 }
 
 /**
+ * Return true when repeating a payment attempt for the same enrolment or starting
+ * another purchase cannot succeed (purchase limit, already paid, duplicate account,
+ * expired session, or missing enrolment).
+ */
+export function isRetryDisabledForError(error: Pick<PaymentUiError, 'kind'> | null | undefined): boolean {
+  if (!error) {
+    return false;
+  }
+
+  return (
+    error.kind === 'purchase-limit' ||
+    error.kind === 'already-paid' ||
+    error.kind === 'duplicate-account' ||
+    error.kind === 'unauthorized' ||
+    error.kind === 'not-found'
+  );
+}
+
+/**
+ * Return a concise secondary explanation and next-step instruction for structured
+ * error states without duplicating existing message content.
+ */
+export function getPaymentErrorGuidance(error: Pick<PaymentUiError, 'kind'> | null | undefined): string | null {
+  if (!error) {
+    return null;
+  }
+
+  switch (error.kind) {
+    case 'purchase-limit':
+      return 'No further purchases or payment retries can be made until your limit resets.';
+    case 'already-paid':
+      return 'Check your dashboard for the latest payment status before attempting another payment.';
+    case 'duplicate-account':
+      return 'Sign out and sign in with your primary account to continue, or contact support for help.';
+    case 'unauthorized':
+      return 'Sign in again to refresh your session before checking or retrying your payment.';
+    case 'rate-limit':
+      return 'Please pause briefly before trying again so your payment attempts can clear.';
+    default:
+      return null;
+  }
+}
+
+/**
  * Sanitized error mapping for Stripe.js script initialization or checkout loading failures.
  */
 export function mapStripeLoadError(): PaymentUiError {
@@ -444,4 +574,29 @@ export function mapStripeLoadError(): PaymentUiError {
     message: 'We could not load the secure payment form right now. Please check your internet connection and view your dashboard before starting another payment.',
     canStartNewPurchase: false,
   };
+}
+
+/**
+ * Validate a downstream test launch URL from enrolment acknowledgement.
+ * Matches backend `testUrlSchema` (HTTPS URLs only) and rejects unsafe or malformed schemes.
+ */
+export function resolveSafeExternalTestUrl(testUrl?: string | null): string | null {
+  if (typeof testUrl !== 'string') {
+    return null;
+  }
+
+  const trimmed = testUrl.trim();
+  if (!trimmed || !/^https:\/\//i.test(trimmed)) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || !parsed.hostname) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
 }
