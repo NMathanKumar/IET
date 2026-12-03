@@ -175,6 +175,13 @@ function renderBookPage(useRealCheckout = false) {
 describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockGetProducts.mockReset();
+    mockGetEnrolments.mockReset();
+    mockRetryFailedPayment.mockReset();
+    mockResumePendingPayment.mockReset();
+    mockCreatePaymentSession.mockReset();
+    mockCreateEnrolment.mockReset();
+    mockLoadStripe.mockReset();
     sessionStorage.clear();
     mockGetProducts.mockResolvedValue([PRODUCT]);
     mockGetEnrolments.mockResolvedValue([]);
@@ -191,7 +198,7 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     });
   });
 
-  it('renders embedded PaymentFailureCard for FAILED enrolment and shows both Continue payment and Buy another test', async () => {
+  it('renders embedded PaymentFailureCard for FAILED enrolment', async () => {
     mockGetEnrolments.mockResolvedValue([
       makeEnrolment(PaymentStatus.FAILED, 'IN_PROGRESS', {
         paymentReceivedOn: '2026-11-15T12:00:00.000Z',
@@ -208,11 +215,10 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
       expect.stringContaining('mailto:support@idpenglishtest.com')
     );
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /continue payment/i })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /buy another test/i })).toHaveAttribute(
-      'href',
-      '/checkout'
-    );
+    // Continue payment button is removed - users go through "Purchase Test" button
+    expect(screen.queryByRole('button', { name: /continue payment/i })).not.toBeInTheDocument();
+    // Buy another test is now a button that navigates to /checkout
+    expect(screen.getByRole('button', { name: /buy another test →/i })).toBeInTheDocument();
   });
 
   it('retries FAILED payment from PaymentFailureCard on existing enrolmentId without creating a duplicate enrolment', async () => {
@@ -239,26 +245,22 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     expect(sessionStorage.getItem(PENDING_ENROLMENT_KEY)).toBe('enrol-unpaid-1');
   });
 
-  it('reuses existing enrolmentId when clicking Continue payment on the product card for FAILED payment', async () => {
+  it('navigates to checkout on product card for FAILED payment', async () => {
     mockGetEnrolments.mockResolvedValue([makeEnrolment(PaymentStatus.FAILED)]);
 
     renderBookPage();
 
-    const continueBtn = await screen.findByRole('button', { name: /continue payment/i });
-    await userEvent.click(continueBtn);
+    await userEvent.click(await screen.findByRole('button', { name: /purchase test →/i }));
 
-    expect(mockRetryFailedPayment).toHaveBeenCalledWith(
-      'enrol-unpaid-1',
-      'retry-same-card',
-      PaymentStatus.FAILED
-    );
+    expect(mockRetryFailedPayment).not.toHaveBeenCalled();
     expect(mockCreateEnrolment).not.toHaveBeenCalled();
 
     const checkoutPage = await screen.findByTestId('checkout-page');
     const navState = JSON.parse(checkoutPage.textContent || '{}');
-    expect(navState.enrolmentId).toBe('enrol-unpaid-1');
-    expect(navState.isRecovery).toBe(true);
-    expect(navState.paymentSession).toEqual(RECOVERY_SESSION);
+    expect(navState.enrolmentId).toBeUndefined();
+    expect(navState.isRecovery).toBeUndefined();
+    expect(navState.paymentSession).toBeUndefined();
+    expect(navState.product).toEqual(PRODUCT);
   });
 
   it('allows Buy another test via normal purchase flow when a FAILED enrolment exists without blocking or forcing reuse', async () => {
@@ -277,8 +279,8 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
 
     renderBookPage(true);
 
-    const buyAnotherLink = await screen.findByRole('link', { name: /buy another test/i });
-    await userEvent.click(buyAnotherLink);
+    const buyAnotherBtn = await screen.findByRole('button', { name: /buy another test →/i });
+    await userEvent.click(buyAnotherBtn);
 
     await waitFor(() => {
       expect(screen.getByTestId('stripe-embedded-checkout')).toBeInTheDocument();
@@ -290,7 +292,7 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     expect(mockRetryFailedPayment).not.toHaveBeenCalled();
   });
 
-  it('guards against rapid duplicate clicks and shows sanitized 409 PURCHASE_LIMIT_REACHED error when CTA retry fails', async () => {
+  it('guards against rapid duplicate clicks and shows sanitized 409 PURCHASE_LIMIT_REACHED error', async () => {
     const eligibleLocal = new Date(2026, 11, 20, 10, 0, 0);
     let rejectRetry: ((err: unknown) => void) | undefined;
     mockGetEnrolments.mockResolvedValue([makeEnrolment(PaymentStatus.FAILED)]);
@@ -303,13 +305,13 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
 
     renderBookPage();
 
-    const continueBtn = await screen.findByRole('button', { name: /continue payment/i });
-    fireEvent.click(continueBtn);
-    fireEvent.click(continueBtn);
+    const cardTryAgainBtn = await screen.findByRole('button', { name: /^try again$/i });
+    fireEvent.click(cardTryAgainBtn);
+    fireEvent.click(cardTryAgainBtn);
 
     expect(mockRetryFailedPayment).toHaveBeenCalledTimes(1);
-    expect(continueBtn).toBeDisabled();
-    expect(continueBtn).toHaveAttribute('aria-busy', 'true');
+    expect(cardTryAgainBtn).toBeDisabled();
+    expect(cardTryAgainBtn).toHaveAttribute('aria-busy', 'true');
 
     rejectRetry?.(
       new ApiError(
@@ -326,9 +328,9 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
 
     expect(await screen.findByText(/test purchase limit reached/i)).toBeInTheDocument();
     expect(screen.getByText(/20\/12\/2026/)).toBeInTheDocument();
-    expect(continueBtn).toBeDisabled();
+    expect(cardTryAgainBtn).toBeDisabled();
     expect(screen.getByRole('button', { name: /purchase limit reached/i })).toBeDisabled();
-    expect(screen.queryByRole('link', { name: /buy another test/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /buy another test →/i })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /view your tests on dashboard/i })).toHaveAttribute(
       'href',
       '/dashboard'
@@ -337,7 +339,7 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     expect(mockCreateEnrolment).not.toHaveBeenCalled();
   });
 
-  it('shows informational PENDING warning directing user to Dashboard without calling payments or blocking purchase', async () => {
+  it('shows informational PENDING warning directing user to Dashboard', async () => {
     mockGetEnrolments.mockResolvedValue([
       makeEnrolment(PaymentStatus.PENDING, 'IN_PROGRESS', {
         paymentCreatedOn: '2026-11-16T09:00:00.000Z',
@@ -356,16 +358,13 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     expect(
       screen.queryByRole('button', { name: /continue pending payment/i })
     ).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /purchase test/i })).toHaveAttribute(
-      'href',
-      '/checkout'
-    );
+    expect(screen.queryByRole('link', { name: /purchase test ?/i })).not.toBeInTheDocument();
     expect(mockCreatePaymentSession).not.toHaveBeenCalled();
     expect(mockResumePendingPayment).not.toHaveBeenCalled();
     expect(mockCreateEnrolment).not.toHaveBeenCalled();
   });
 
-  it('allows starting a separate purchase when a PENDING enrolment exists without calling payments for the pending enrolment', async () => {
+  it('allows starting a separate purchase when a PENDING enrolment exists', async () => {
     const separateSession = {
       enrolmentId: 'enrol-separate-2',
       checkoutSessionId: 'cs_separate_2',
@@ -381,8 +380,8 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
 
     renderBookPage(true);
 
-    const purchaseLink = await screen.findByRole('link', { name: /purchase test/i });
-    await userEvent.click(purchaseLink);
+    const purchaseBtn = await screen.findByRole('button', { name: /purchase test →/i });
+    await userEvent.click(purchaseBtn);
 
     await waitFor(() => {
       expect(screen.getByTestId('stripe-embedded-checkout')).toBeInTheDocument();
@@ -400,12 +399,12 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     expect(mockResumePendingPayment).not.toHaveBeenCalled();
   });
 
-  it('reuses existing enrolmentId when restarting an EXPIRED session while keeping normal purchase unblocked', async () => {
-    const refreshedSession = {
-      enrolmentId: 'enrol-unpaid-1',
-      checkoutSessionId: 'cs_new_after_expiry',
-      clientSecret: 'cs_secret_after_expiry',
-      publishableKey: 'pk_test_after_expiry',
+  it('allows starting a new purchase when an EXPIRED session exists', async () => {
+    const newSession = {
+      enrolmentId: 'enrol-new-3',
+      checkoutSessionId: 'cs_new_3',
+      clientSecret: 'cs_secret_new_3',
+      publishableKey: 'pk_test_new_3',
       status: 'PENDING' as const,
     };
     mockGetEnrolments.mockResolvedValue([
@@ -413,32 +412,31 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
         paymentCreatedOn: '2026-11-12T08:00:00.000Z',
       }),
     ]);
-    mockCreatePaymentSession.mockResolvedValueOnce(refreshedSession);
+    mockCreateEnrolment.mockResolvedValueOnce(
+      makeEnrolment(undefined, 'IN_PROGRESS', { id: 'enrol-new-3' })
+    );
+    mockCreatePaymentSession.mockResolvedValueOnce(newSession);
 
-    renderBookPage();
+    renderBookPage(true);
 
     expect(
       await screen.findByText(/last attempt 12 nov 2026 · payment session expired/i)
     ).toBeInTheDocument();
     expect(screen.getByText(/your previous checkout session expired/i)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /purchase test/i })).toHaveAttribute(
-      'href',
-      '/checkout'
-    );
 
-    await userEvent.click(screen.getByRole('button', { name: /restart payment/i }));
+    const purchaseBtn = await screen.findByRole('button', { name: /purchase test ?/i });
+    await userEvent.click(purchaseBtn);
 
-    expect(mockCreatePaymentSession).toHaveBeenCalledWith('enrol-unpaid-1');
-    expect(mockCreateEnrolment).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.getByTestId('stripe-embedded-checkout')).toBeInTheDocument();
+    });
 
-    const checkoutPage = await screen.findByTestId('checkout-page');
-    const navState = JSON.parse(checkoutPage.textContent || '{}');
-    expect(navState.enrolmentId).toBe('enrol-unpaid-1');
-    expect(navState.isRecovery).toBe(true);
-    expect(navState.paymentSession).toEqual(refreshedSession);
+    expect(mockCreateEnrolment).toHaveBeenCalledWith({ productId: 'product-1' });
+    expect(mockCreatePaymentSession).toHaveBeenCalledWith('enrol-new-3');
+    expect(mockCreatePaymentSession).not.toHaveBeenCalledWith('enrol-unpaid-1');
   });
 
-  it('does not treat an unpaid enrolment for a different product.id as triggering unpaid banners for the displayed product', async () => {
+  it('does not treat an unpaid enrolment for a different product.id as triggering unpaid banners', async () => {
     mockGetEnrolments.mockResolvedValue([
       makeEnrolment(PaymentStatus.PENDING, 'IN_PROGRESS', {
         id: 'enrol-other-product',
@@ -448,13 +446,12 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
 
     renderBookPage();
 
-    const purchaseLink = await screen.findByRole('link', { name: /purchase test/i });
-    expect(purchaseLink).toHaveAttribute('href', '/checkout');
     expect(screen.queryByText(/your previous payment is still pending/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /continue payment/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /restart payment/i })).not.toBeInTheDocument();
   });
 
-  it('prevents double-click submissions and displays sanitized API errors during EXPIRED recovery', async () => {
+  it('prevents double-click submissions and displays sanitized API errors', async () => {
     let rejectSession: ((err: unknown) => void) | undefined;
     mockGetEnrolments.mockResolvedValue([makeEnrolment(PaymentStatus.EXPIRED)]);
     mockCreatePaymentSession.mockImplementationOnce(
@@ -484,8 +481,11 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     expect(mockCreateEnrolment).not.toHaveBeenCalled();
   });
 
-  it('handles HTTP 409 already-paid on EXPIRED recovery by refreshing enrolments and showing paid state ($0 promo included) without retrying', async () => {
+  it('handles HTTP 409 already-paid when purchase by refresh and showing paid state without retrying', async () => {
     sessionStorage.setItem(PENDING_ENROLMENT_KEY, 'enrol-unpaid-1');
+    mockCreateEnrolment.mockResolvedValueOnce(
+      makeEnrolment(undefined, 'IN_PROGRESS', { id: 'enrol-unpaid-1' })
+    );
     mockGetEnrolments
       .mockResolvedValueOnce([makeEnrolment(PaymentStatus.EXPIRED)])
       .mockResolvedValueOnce([
@@ -497,9 +497,9 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
       })
     );
 
-    renderBookPage();
+    renderBookPage(true);
 
-    await userEvent.click(await screen.findByRole('button', { name: /restart payment/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /purchase test ?/i }));
 
     const successBanner = await screen.findByRole('status');
     expect(successBanner).toHaveTextContent(/payment already completed/i);
@@ -509,14 +509,13 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
       'href',
       '/dashboard'
     );
-    expect(screen.queryByRole('button', { name: /restart payment/i })).not.toBeInTheDocument();
     expect(mockGetEnrolments).toHaveBeenCalledTimes(2);
     expect(mockCreatePaymentSession).toHaveBeenCalledTimes(1);
-    expect(mockCreateEnrolment).not.toHaveBeenCalled();
+    expect(mockCreateEnrolment).toHaveBeenCalledWith({ productId: 'product-1' });
     expect(sessionStorage.getItem(PENDING_ENROLMENT_KEY)).toBeNull();
   });
 
-  it('handles HTTP 409 already-paid from embedded FAILED card retry by refreshing enrolments and showing paid state', async () => {
+  it('handles HTTP 409 already-paid when payment retry by refreshing enrolments and showing paid state', async () => {
     sessionStorage.setItem(PENDING_ENROLMENT_KEY, 'enrol-unpaid-1');
     mockGetEnrolments
       .mockResolvedValueOnce([makeEnrolment(PaymentStatus.FAILED)])
@@ -539,7 +538,10 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     expect(sessionStorage.getItem(PENDING_ENROLMENT_KEY)).toBeNull();
   });
 
-  it('falls back to calm info alert when 409 refresh shows payment is still not COMPLETED and disables retry', async () => {
+  it('falls back to calm info alert when 409 refresh shows payment is still not COMPLETED', async () => {
+    mockCreateEnrolment.mockResolvedValueOnce(
+      makeEnrolment(undefined, 'IN_PROGRESS', { id: 'enrol-unpaid-1' })
+    );
     mockGetEnrolments
       .mockResolvedValueOnce([makeEnrolment(PaymentStatus.EXPIRED)])
       .mockResolvedValueOnce([makeEnrolment(PaymentStatus.EXPIRED)]);
@@ -547,23 +549,22 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
       new ApiError(409, 'Conflict', 'The enrolment is already paid')
     );
 
-    renderBookPage();
+    renderBookPage(true);
 
-    const restartBtn = await screen.findByRole('button', { name: /restart payment/i });
-    await userEvent.click(restartBtn);
+    const purchaseBtn = await screen.findByRole('button', { name: /purchase test ?/i });
+    await userEvent.click(purchaseBtn);
 
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(/payment already completed/i);
     expect(alert).toHaveAttribute('id', 'book-cta-error');
     expect(screen.getByTestId('alert-info')).toHaveAttribute('role', 'alert');
     expect(alert.closest('[tabindex="-1"]')).toHaveFocus();
-    expect(restartBtn).toBeDisabled();
     expect(mockGetEnrolments).toHaveBeenCalledTimes(2);
     expect(mockCreatePaymentSession).toHaveBeenCalledTimes(1);
-    expect(mockCreateEnrolment).not.toHaveBeenCalled();
+    expect(mockCreateEnrolment).toHaveBeenCalledWith({ productId: 'product-1' });
   });
 
-  it('disables checkout CTA while existing enrolments are still loading to prevent race duplicate enrolments', async () => {
+  it('disables purchase buttons while existing enrolments are still loading', async () => {
     let resolveEnrolments: ((value: Enrolment[]) => void) | undefined;
     mockGetEnrolments.mockImplementationOnce(
       () =>
@@ -579,15 +580,12 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     });
     expect(checkingBtn).toBeDisabled();
     expect(checkingBtn).toHaveAttribute('aria-busy', 'true');
-    expect(screen.queryByRole('link', { name: /purchase test/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /purchase test ?/i })).not.toBeInTheDocument();
 
     resolveEnrolments?.([makeEnrolment(PaymentStatus.FAILED)]);
 
-    expect(await screen.findByRole('button', { name: /continue payment/i })).toBeEnabled();
-    expect(screen.getByRole('link', { name: /buy another test/i })).toHaveAttribute(
-      'href',
-      '/checkout'
-    );
+    expect(await screen.findByRole('button', { name: /purchase test ?/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /buy another test ?/i })).toBeInTheDocument();
     expect(mockCreateEnrolment).not.toHaveBeenCalled();
   });
 
@@ -606,13 +604,10 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
 
     await userEvent.click(tryAgainBtn);
 
-    expect(await screen.findByRole('link', { name: /purchase test/i })).toHaveAttribute(
-      'href',
-      '/checkout'
-    );
+    expect(await screen.findByRole('button', { name: /purchase test ?/i })).toBeInTheDocument();
   });
 
-  it('blocks card purchases on /book when embedded FAILED retry hits 409 PURCHASE_LIMIT_REACHED', async () => {
+  it('blocks purchases when FAILED retry hits 409 PURCHASE_LIMIT_REACHED', async () => {
     const eligibleLocal = new Date(2026, 11, 25, 10, 0, 0);
     mockGetEnrolments.mockResolvedValue([makeEnrolment(PaymentStatus.FAILED)]);
     mockRetryFailedPayment.mockRejectedValueOnce(
@@ -637,10 +632,10 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     expect(screen.getByText(/25\/12\/2026/)).toBeInTheDocument();
     expect(cardTryAgainBtn).toBeDisabled();
     expect(screen.getByRole('button', { name: /purchase limit reached/i })).toBeDisabled();
-    expect(screen.queryByRole('link', { name: /buy another test/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /buy another test ?/i })).not.toBeInTheDocument();
   });
 
-  it('disables purchase CTAs and offers Sign in to primary account when CTA retry hits DUPLICATE_ACCOUNT', async () => {
+  it('disables purchase CTAs and offers Sign in to primary account when retry hits DUPLICATE_ACCOUNT', async () => {
     mockGetEnrolments.mockResolvedValue([makeEnrolment(PaymentStatus.FAILED)]);
     mockRetryFailedPayment.mockRejectedValueOnce(
       new ApiError(403, 'Forbidden', 'Secondary identity key mismatch', {
@@ -650,22 +645,17 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
 
     renderBookPage();
 
-    await userEvent.click(await screen.findByRole('button', { name: /continue payment/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /^try again$/i }));
 
     const ctaUnavailable = await screen.findByText(/purchase unavailable on this account/i);
     const ctaAlert = ctaUnavailable.closest('[role="alert"]') as HTMLElement;
     expect(ctaAlert).toBeInTheDocument();
     expect(screen.queryByText(/identity key mismatch/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /purchase unavailable/i })).toBeDisabled();
-    expect(
-      screen.getByRole('button', { name: /sign in to primary account/i })
-    ).toBeInTheDocument();
-    expect(
-      within(ctaAlert).getByRole('link', { name: /contact support/i })
-    ).toHaveAttribute('href', expect.stringContaining('mailto:support@idpenglishtest.com'));
+    expect(screen.getByRole('button', { name: /sign in to primary account/i })).toBeInTheDocument();
   });
 
-  it('coordinates in-flight and 409 PURCHASE_LIMIT_REACHED locking between Continue payment CTA and embedded PaymentFailureCard (T35 / T36)', async () => {
+  it('coordinates in-flight and 409 PURCHASE_LIMIT_REACHED locking between purchase actions', async () => {
     const eligibleLocal = new Date(2026, 11, 28, 9, 0, 0);
     let rejectRetry: ((err: unknown) => void) | undefined;
     mockGetEnrolments.mockResolvedValue([makeEnrolment(PaymentStatus.FAILED)]);
@@ -678,11 +668,11 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
 
     renderBookPage();
 
-    const continueBtn = await screen.findByRole('button', { name: /continue payment/i });
+    const purchaseBtn = await screen.findByRole('button', { name: /purchase test ?/i });
     const cardTryAgainBtn = screen.getByRole('button', { name: /^try again$/i });
     const cardDifferentBtn = screen.getByRole('button', { name: /use a different payment method/i });
 
-    fireEvent.click(continueBtn);
+    fireEvent.click(cardTryAgainBtn);
     expect(cardTryAgainBtn).toBeDisabled();
     expect(cardDifferentBtn).toBeDisabled();
     fireEvent.click(cardTryAgainBtn);
@@ -707,7 +697,7 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     expect(screen.getByRole('button', { name: /purchase limit reached/i })).toBeDisabled();
   });
 
-  it('prevents overlapping Continue payment calls while embedded PaymentFailureCard retry is in flight and locks card on DUPLICATE_ACCOUNT (T36)', async () => {
+  it('prevents overlapping purchase calls while retry is in flight and locks on DUPLICATE_ACCOUNT', async () => {
     let rejectCardRetry: ((err: unknown) => void) | undefined;
     mockGetEnrolments.mockResolvedValue([makeEnrolment(PaymentStatus.FAILED)]);
     mockRetryFailedPayment.mockImplementationOnce(
@@ -720,11 +710,11 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     renderBookPage();
 
     const cardTryAgainBtn = await screen.findByRole('button', { name: /^try again$/i });
-    const continueBtn = screen.getByRole('button', { name: /continue payment/i });
+    const purchaseBtn = screen.getByRole('button', { name: /purchase test ?/i });
 
     fireEvent.click(cardTryAgainBtn);
-    expect(continueBtn).toBeDisabled();
-    fireEvent.click(continueBtn);
+    expect(purchaseBtn).toBeDisabled();
+    fireEvent.click(cardTryAgainBtn);
     expect(mockRetryFailedPayment).toHaveBeenCalledTimes(1);
 
     rejectCardRetry?.(
@@ -735,11 +725,11 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
 
     expect(await screen.findByText(/purchase unavailable on this account/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /purchase unavailable/i })).toBeDisabled();
-    expect(screen.queryByRole('link', { name: /buy another test/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /buy another test ?/i })).not.toBeInTheDocument();
     expect(screen.getAllByRole('alert')).toHaveLength(1);
   });
 
-  it('shows sanitized inline error without navigating when Continue payment receives incomplete credentials', async () => {
+  it('shows sanitized inline error when retry receives incomplete credentials', async () => {
     mockGetEnrolments.mockResolvedValue([makeEnrolment(PaymentStatus.FAILED)]);
     mockRetryFailedPayment.mockResolvedValueOnce({
       enrolmentId: 'enrol-unpaid-1',
@@ -751,14 +741,14 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
 
     renderBookPage();
 
-    await userEvent.click(await screen.findByRole('button', { name: /continue payment/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /^try again$/i }));
 
     const alert = await screen.findByTestId('alert-error');
     expect(alert).toHaveAttribute('role', 'alert');
-    expect(alert).toHaveAttribute('id', 'book-cta-error');
+    expect(alert).toHaveAttribute('id', 'payment-failure-error-enrol-unpaid-1');
     expect(alert).toHaveTextContent(/unable to complete payment/i);
     expect(alert.closest('[tabindex="-1"]')).toHaveFocus();
-    expect(screen.queryByTestId('checkout-route')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('checkout-page')).not.toBeInTheDocument();
     expect(mockCreateEnrolment).not.toHaveBeenCalled();
   });
 
@@ -769,6 +759,6 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     renderBookPage();
 
     expect(await screen.findByRole('status')).toHaveTextContent(/no products available/i);
-    expect(screen.queryByRole('link', { name: /purchase test/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /purchase test ?/i })).not.toBeInTheDocument();
   });
 });

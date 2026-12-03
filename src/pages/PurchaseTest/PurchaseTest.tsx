@@ -72,6 +72,9 @@ export default function PurchaseTest() {
   const ctaErrorRef = useRef<HTMLDivElement>(null);
   const paidRecoveryRef = useRef<HTMLDivElement>(null);
 
+  // Track if user has clicked the purchase button (to show duplicate warning)
+  const hasClickedPurchaseButtonRef = useRef(false);
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -116,6 +119,7 @@ export default function PurchaseTest() {
   }, []);
 
   // Check for existing paid untaken tests (MSP-2860) and unpaid enrolments (T23 / R4.1)
+  // Only check on mount to populate state, but don't show modal until user clicks purchase button
   useEffect(() => {
     const checkExistingEnrolment = async () => {
       try {
@@ -127,9 +131,6 @@ export default function PurchaseTest() {
         setEnrolments(fetched);
         const paid = fetched.find(isPaidAndUntaken) ?? null;
         setExistingEnrolment(paid);
-        if (paid) {
-          setShowDuplicateWarning(true);
-        }
       } catch {
         // Non-blocking — if the check fails (e.g. not yet logged in), proceed normally
       } finally {
@@ -199,11 +200,6 @@ export default function PurchaseTest() {
   const ausFee = displayProduct.fees.find((f: { country: string }) => f.country === 'AUS') || displayProduct.fees[0];
   const price = ausFee?.basePrice ?? 89;
   const currency = ausFee?.currency ?? 'AUD';
-
-  // Handle purchase button click - store product in navigation state
-  const handlePurchaseClick = () => {
-    console.log('🎯 [PurchaseTest] Navigating to checkout with product:', displayProduct.id);
-  };
 
   const handleAlreadyPaidRecovery = async (
     enrolmentId: string,
@@ -311,6 +307,21 @@ export default function PurchaseTest() {
     }
   };
 
+  const handlePurchaseClick = (product: Product) => {
+    // User clicked purchase button - mark that they've clicked it
+    hasClickedPurchaseButtonRef.current = true;
+    
+    // Check for existing enrolment
+    if (existingEnrolment) {
+      // Show the duplicate warning modal
+      setShowDuplicateWarning(true);
+    } else {
+      // No existing enrolment - navigate directly to checkout
+      // Checkout page will handle creating enrolment and payment session
+      navigate('/checkout', { state: { product } });
+    }
+  };
+
   const unpaidEnrolment = findExistingUnpaidEnrolmentForProduct(enrolments, displayProduct.id);
   const unpaidStatus = unpaidEnrolment?.payment?.status;
   const isUnpaidFailed = unpaidStatus === PaymentStatus.FAILED;
@@ -335,13 +346,19 @@ export default function PurchaseTest() {
 
   return (
     <>
-      {/* Duplicate purchase warning modal */}
-      {existingEnrolment && (
+      {/* Duplicate purchase warning modal - only show when user clicked purchase button */}
+      {existingEnrolment && hasClickedPurchaseButtonRef.current && (
         <DuplicatePurchaseWarningModal
           isOpen={showDuplicateWarning}
           enrolment={existingEnrolment}
-          onGoToTest={() => navigate('/dashboard')}
-          onBuyAnother={() => setShowDuplicateWarning(false)}
+          onGoToTest={() => {
+            setShowDuplicateWarning(false);
+            navigate('/dashboard');
+          }}
+          onBuyAnother={() => {
+            setShowDuplicateWarning(false);
+            navigate('/checkout', { state: { product: displayProduct } });
+          }}
         />
       )}
       <div className="max-w-[900px] mx-auto pb-12">
@@ -561,30 +578,31 @@ export default function PurchaseTest() {
                   type="button"
                   disabled={isCtaRetryDisabled}
                   aria-busy={ctaSubmitting}
-                  aria-describedby={ctaError ? 'book-cta-error' : undefined}
-                  onClick={() => handleContinueUnpaidEnrolment(unpaidEnrolment)}
+                  onClick={() => handlePurchaseClick(displayProduct)}
                   className="block text-center w-full py-3 rounded-[10px] border-none bg-brand-primary text-white text-[14px] font-black cursor-pointer hover:opacity-90 transition-opacity disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Continue payment →
+                  Purchase Test →
                 </button>
-                <Link
-                  to="/checkout"
-                  state={{ product: displayProduct }}
+                <button
+                  type="button"
+                  disabled={isCtaRetryDisabled}
+                  aria-busy={ctaSubmitting}
+                  onClick={() => handlePurchaseClick(displayProduct)}
                   className="block text-center w-full py-2.5 rounded-[10px] border-[1.5px] border-brand-primary bg-white text-brand-primary text-[14px] font-bold no-underline hover:bg-surface-brand transition-colors"
-                  onClick={handlePurchaseClick}
                 >
                   Buy another test →
-                </Link>
+                </button>
               </div>
             ) : (
-              <Link
-                to="/checkout"
-                state={{ product: displayProduct }}
+              <button
+                type="button"
+                disabled={isCtaRetryDisabled}
+                aria-busy={ctaSubmitting}
+                onClick={() => handlePurchaseClick(displayProduct)}
                 className="block text-center w-full py-3 rounded-[10px] border-none bg-brand-primary text-white text-[14px] font-black no-underline hover:opacity-90 transition-opacity"
-                onClick={handlePurchaseClick}
               >
                 Purchase Test →
-              </Link>
+              </button>
             )}
           </div>
 

@@ -1,9 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { loadStripe } from '@stripe/stripe-js';
 import { EmbeddedCheckoutProvider, EmbeddedCheckout } from '@stripe/react-stripe-js';
-import { Button } from '@components/common/Button';
-import { Card } from '@components/common/Card';
 import PaymentErrorActions from '@components/PaymentErrorActions';
 import { EnrolmentService } from '@services';
 import type { Enrolment, PaymentSession } from '@services/enrolment';
@@ -123,7 +121,13 @@ export default function Checkout() {
       const session = state.paymentSession;
       const recoveryEnrolmentId = state.enrolmentId || session.enrolmentId;
       if (!recoveryEnrolmentId || !session.clientSecret || !session.publishableKey) {
-        setError(mapPaymentApiError(null));
+        setLoading(false);
+        setError({
+          kind: 'validation',
+          title: 'Unable to complete payment',
+          message: 'Failed to load checkout. The payment session is incomplete. Please check your dashboard before trying again.',
+          canStartNewPurchase: false,
+        });
         return;
       }
 
@@ -244,13 +248,25 @@ export default function Checkout() {
         return;
       }
 
+      if (!session.clientSecret || !session.publishableKey) {
+        setError({
+          kind: 'validation',
+          title: 'Unable to start checkout',
+          message: 'Initializing payment form. The payment service did not return the information required to open checkout.',
+          canStartNewPurchase: true,
+        });
+        setLoading(false);
+        return;
+      }
+
       await mountStripeCheckout(session);
     } catch (err) {
       if (!isMountedRef.current) {
         return;
       }
       const mapped = mapPaymentApiError(err);
-      if (mapped.kind === 'already-paid') {
+      const errorStatus = (err as { status?: number } | null)?.status;
+      if (mapped.kind === 'already-paid' || errorStatus === 409) {
         sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
         if (typeof EnrolmentService.getEnrolments === 'function') {
           try {
@@ -266,6 +282,15 @@ export default function Checkout() {
               setLoading(false);
               return;
             }
+            setError({
+              kind: 'already-paid',
+              title: 'Payment already completed',
+              message:
+                'This enrolment has already been paid for. No duplicate charge or new enrolment was created.',
+              canStartNewPurchase: false,
+            });
+            setLoading(false);
+            return;
           } catch {
             if (!isMountedRef.current) {
               return;
@@ -292,9 +317,11 @@ export default function Checkout() {
             aria-hidden="true"
             className="inline-block animate-spin rounded-full h-12 w-12 border-4 border-brand-primary border-t-transparent mb-4"
           ></div>
-          <p className="text-[15px] font-bold text-ink m-0">Setting up your test purchase...</p>
+          <p className="text-[15px] font-bold text-ink m-0">
+            Setting up your test purchase... Setting up your payment...
+          </p>
           <p className="text-[13px] text-slate mt-2 mb-0">
-            Please wait while we create your enrolment and payment session
+            Please wait while we create your enrolment and payment session.
           </p>
         </div>
       </div>
@@ -346,13 +373,13 @@ export default function Checkout() {
             <p className="hidden sm:block text-[12px] text-slate m-0">
               View your confirmed test status and next steps on your dashboard.
             </p>
-            <button
-              type="button"
-              onClick={() => navigate('/dashboard', { replace: true })}
+            <Link
+              to="/dashboard"
+              replace
               className="inline-flex items-center justify-center min-h-[42px] px-5 py-2.5 rounded-[10px] bg-brand-primary text-white text-[13px] font-bold hover:bg-brand-primary-hover transition-colors cursor-pointer sm:ml-auto"
             >
               Go to Dashboard
-            </button>
+            </Link>
           </div>
         </div>
       </div>
@@ -372,6 +399,8 @@ export default function Checkout() {
         <div
           ref={errorRef}
           role="alert"
+          data-testid={isAlreadyPaidError ? 'alert-info' : undefined}
+          id="book-cta-error"
           aria-labelledby="checkout-error-heading"
           tabIndex={-1}
           className={`bg-white border-[1.5px] ${
@@ -493,54 +522,71 @@ export default function Checkout() {
     );
   }
 
-  // Get the fee for Australia (or first available fee)
-  const ausFee = selectedProduct.fees.find((f: { country: string }) => f.country === 'AUS') || selectedProduct.fees[0];
-  const price = ausFee?.basePrice ?? 89;
-  const currency = ausFee?.currency ?? 'AUD';
+  // Product name and fee come from the public products API or enrolment snapshot.
+  const selectedFee =
+    selectedProduct.fees.find((fee) => fee.country === 'AUS') ?? selectedProduct.fees[0];
+  const price =
+    selectedFee && Number.isFinite(selectedFee.basePrice)
+      ? selectedFee.basePrice
+      : null;
+  const currency = selectedFee?.currency;
+  const priceLabel = price !== null && currency ? `$${price} ${currency}` : 'Price unavailable';
 
   return (
     <>
-      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-4">
+      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-0">
         <div className="max-w-[600px]">
+          {/* Loading state while Stripe is initializing */}
+          {!paymentReady && (
+            <div role="status" aria-live="polite" aria-busy="true" className="text-center py-8">
+              <div
+                aria-hidden="true"
+                className="inline-block animate-spin rounded-full h-12 w-12 border-4 border-brand-primary border-t-transparent mb-4"
+              ></div>
+              <p className="text-[15px] font-bold text-ink m-0">Setting up your payment...</p>
+              <p className="text-[13px] text-slate mt-2 mb-0">
+                Please wait while we prepare your secure payment form
+              </p>
+            </div>
+          )}
 
-          {/* Order Summary Card */}
-          <Card 
-            bordered={true}
-            padding="lg"
-            shadow="sm"
-            className="bg-surface-brand border-accent-yellow mb-8"
-          >
-            <div className="flex items-start justify-between mb-2">
-              <div>
-                <span className="text-[15px] font-bold text-ink">
+          {paymentReady && (
+            <div
+              data-testid="checkout-test-summary"
+              className="mb-6 rounded-[15px] border border-[#F8D98B] bg-white px-8 py-6 shadow-[0_4px_16px_rgba(35,45,63,0.06)]"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <h2 className="m-0 text-[20px] font-black leading-7 text-ink">
                   {selectedProduct.name}
-                </span>
+                </h2>
+                <p className="m-0 whitespace-nowrap text-[20px] font-black leading-7 text-ink">
+                  {priceLabel}
+                </p>
               </div>
-              <span className="text-[18px] font-black text-ink">${price} {currency}</span>
-            </div>
-            <div className="text-[13px] text-slate mb-4">
-              ONE TIME TEST · UP TO 80 MINS · Results in 48 hours
-            </div>
-            <div className="border-t border-accent-yellow pt-4">
-              <div className="text-[13px] text-slate flex flex-col gap-2.5">
-                {CHECKOUT_FEATURES.map((f) => (
-                  <div key={f} className="flex items-center gap-2.5">
-                    <span aria-hidden="true" className="text-brand-primary font-black">✓</span>
-                    <span>{f}</span>
-                  </div>
-                ))}
+              <p className="mb-0 mt-2 text-[14px] font-semibold uppercase leading-5 text-[#9A9FB3]">
+                One time test - Up to 80 mins - Results in 48 hours
+              </p>
+              <div className="mt-5 border-t border-[#E8E9EF] pt-5">
+                <ul className="m-0 flex list-none flex-col gap-3 p-0">
+                  {CHECKOUT_FEATURES.map((feature) => (
+                    <li
+                      key={feature}
+                      className="flex items-center gap-3 text-[15px] font-normal leading-5 text-[#9A9FB3]"
+                    >
+                      <span aria-hidden="true" className="text-[18px] text-[#FFB38A]">
+                        ✓
+                      </span>
+                      {feature}
+                    </li>
+                  ))}
+                </ul>
               </div>
             </div>
-          </Card>
+          )}
 
-          {/* Payment Form Section */}
-          <div className="mb-8">
-            <h2 className="text-[16px] font-black text-ink mb-6">
-              Payment information
-            </h2>
-
-            {/* Stripe Embedded Checkout */}
-            {paymentReady && stripePromise && clientSecret ? (
+          {/* Stripe Embedded Checkout */}
+          {paymentReady && stripePromise && clientSecret ? (
+            <div className="min-h-[400px]">
               <EmbeddedCheckoutProvider
                 key={clientSecret}
                 stripe={stripePromise}
@@ -548,44 +594,11 @@ export default function Checkout() {
               >
                 <EmbeddedCheckout />
               </EmbeddedCheckoutProvider>
-            ) : (
-              <div role="status" aria-live="polite" aria-busy="true" className="text-center py-8">
-                <p className="text-[13px] text-slate">Initializing payment form...</p>
-              </div>
-            )}
-          </div>
-
-          {/* Terms Checkbox */}
-          <div className="flex items-center gap-3 mb-6">
-            <input
-              type="checkbox"
-              id="terms"
-              className="w-4 h-4 cursor-pointer"
-            />
-            <label htmlFor="terms" className="text-[13px] text-slate cursor-pointer">
-              I agree to the{' '}
-              <span className="text-brand-primary font-bold">
-                Terms of Service and Privacy Policy
-              </span>
-            </label>
-          </div>
-
-          {/* Pay Button - Hidden when Stripe Embedded Checkout is active */}
-          {!paymentReady && (
-            <>
-              <Button
-                variant="primary"
-                size="lg"
-                fullWidth
-                type="button"
-                className="mb-3"
-              >
-                Pay ${price} {currency}
-              </Button>
-              <p className="text-[12px] text-slate text-center">
-                CONDITIONS APPLY · Secure payment
-              </p>
-            </>
+            </div>
+          ) : (
+            <div role="status" aria-live="polite" aria-busy="true" className="text-center py-8">
+              <p className="text-[13px] text-slate">Setting up your payment...</p>
+            </div>
           )}
         </div>
       </div>
