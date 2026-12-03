@@ -552,7 +552,7 @@ describe('Dashboard — 21-day test window expiry', () => {
 
     renderPage();
 
-    expect(await screen.findByText(/21-day window opens on confirmation/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Take it by 24 Dec 2026 · 21 days left/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /verify your id/i })).toBeInTheDocument();
     expect(screen.queryByText(/test expired/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/days left/i)).not.toBeInTheDocument();
@@ -639,7 +639,7 @@ describe('Dashboard — 21-day test window expiry', () => {
     expect(screen.queryByText(/reschedul/i)).not.toBeInTheDocument();
   });
 
-  it('keeps paid IN_PROGRESS enrolment active from payment.receivedOn date without inventing an expiry when testWindow is absent', async () => {
+  it('keeps paid IN_PROGRESS enrolment active without confirmation banner when testWindow is absent', async () => {
     jest.setSystemTime(new Date('2026-11-27T10:00:00.000Z'));
     mocks.mockGetEnrolments.mockResolvedValue([
       makePaidEnrolment({
@@ -658,12 +658,11 @@ describe('Dashboard — 21-day test window expiry', () => {
 
     renderPage();
 
-    expect(await screen.findByText(/21-day window opens on confirmation/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Take it by 22 Nov 2026 · 21 days left/i)).toBeInTheDocument();
     expect(screen.getByText(/purchased 1 nov 2026 · 0 of 3 steps done/i)).toBeInTheDocument();
-    expect(screen.getByText(/confirming your test registration/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /refresh status/i })).toBeInTheDocument();
+    expect(screen.queryByText(/confirming your test registration/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /refresh status/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/test expired/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/days left/i)).not.toBeInTheDocument();
   });
 });
 
@@ -860,7 +859,7 @@ describe('Dashboard — multiple active tests', () => {
     renderPage();
 
     const nextUp = await screen.findByText(/next up · expires first/i);
-    const pendingWindow = screen.getByText(/21-day window opens on confirmation/i);
+    const pendingWindow = screen.getByText(/Take it by 24 Dec 2026 · 21 days left/i);
     expect(nextUp.compareDocumentPosition(pendingWindow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText(/take it by 21 dec 2026 · 21 days left/i)).toBeInTheDocument();
   });

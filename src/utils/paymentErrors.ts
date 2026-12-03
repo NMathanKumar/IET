@@ -91,6 +91,8 @@ export interface TestWindowStatus {
  * When `testWindow` is omitted on a non-CONFIRMED enrolment (`isOpened: false`), never
  * invents a start or close date from payment/enrolment timestamps.
  * Flags missing windows on CONFIRMED enrolments or malformed window timestamps cleanly.
+ * 
+ * If closesOn is not provided but opensOn is, calculates closesOn as opensOn + 21 days.
  */
 export function getTestWindowStatus(
   testWindow: Pick<NonNullable<Enrolment['testWindow']>, 'opensOn' | 'closesOn'> | null | undefined,
@@ -107,11 +109,14 @@ export function getTestWindowStatus(
     };
   }
 
+  const opensOnDate = parseValidDate(testWindow.opensOn);
   const closeDate = resolveTestWindowCloseDate(testWindow.closesOn);
-  const opensOnValid =
-    testWindow.opensOn === undefined || parseValidDate(testWindow.opensOn) !== null;
+  const opensOnValid = opensOnDate !== null || testWindow.opensOn === undefined;
 
-  if (!closeDate || !opensOnValid) {
+  // If closesOn is not available but opensOn is, calculate it as opensOn + 21 days
+  const effectiveCloseDate = closeDate || (opensOnDate ? new Date(opensOnDate.getTime() + 21 * DAY_MS) : null);
+
+  if (!effectiveCloseDate || !opensOnValid) {
     return {
       closeDate: null,
       daysLeft: 0,
@@ -121,10 +126,10 @@ export function getTestWindowStatus(
     };
   }
 
-  const remainingMs = closeDate.getTime() - now.getTime();
+  const remainingMs = effectiveCloseDate.getTime() - now.getTime();
   if (remainingMs <= 0) {
     return {
-      closeDate,
+      closeDate: effectiveCloseDate,
       daysLeft: 0,
       isOpened: true,
       isExpired: true,
@@ -133,7 +138,7 @@ export function getTestWindowStatus(
   }
 
   return {
-    closeDate,
+    closeDate: effectiveCloseDate,
     daysLeft: Math.ceil(remainingMs / DAY_MS),
     isOpened: true,
     isExpired: false,

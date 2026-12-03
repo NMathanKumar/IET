@@ -64,12 +64,6 @@ interface DashboardStep {
   secondaryAction?: { to: string; label: string };
 }
 
-interface ConfirmationStatusNotice {
-  id: string;
-  title: string;
-  description: string;
-}
-
 /** The deadline-ordered active tests: paid, not taken, and not expired or invalid. */
 function getActiveEnrolmentsByDeadline(
   enrolments: Enrolment[],
@@ -499,32 +493,9 @@ export default function Dashboard() {
     enrolmentId: string,
     steps: DashboardStep[],
     activeStep: number,
-    trackerId?: string,
-    confirmationNotice?: ConfirmationStatusNotice
+    trackerId?: string
   ) => (
     <div id={trackerId}>
-      {confirmationNotice && (
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5 p-4 mt-5 bg-surface-light border border-border-default rounded-md">
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-text-primary mb-1">
-              {confirmationNotice.title}
-            </p>
-            <p id={confirmationNotice.id} className="text-xs text-text-secondary mb-0">
-              {confirmationNotice.description}
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="medium"
-            aria-describedby={confirmationNotice.id}
-            className="shrink-0 whitespace-nowrap self-start sm:self-center"
-            onClick={() => void refetchEnrolments()}
-          >
-            Refresh status
-          </Button>
-        </div>
-      )}
       <ol className="list-none m-0 p-0 pt-6">
         {steps.map((step, index) => {
           const isActive = activeStep === step.number;
@@ -889,29 +860,8 @@ export default function Dashboard() {
                   enrolment.acknowledgement?.testUrl
                 );
                 const isConfirmedByPlatform = isPaid && enrolment.status === 'CONFIRMED';
-                const isAwaitingPlatformConfirmation =
-                  isPaidAndActive && enrolment.status === 'IN_PROGRESS';
                 const hasConfirmedLaunch =
                   isPaidAndActive && isConfirmedByPlatform && Boolean(safeTestLaunchUrl);
-                const isConfirmedLaunchPending =
-                  isPaidAndActive && isConfirmedByPlatform && !safeTestLaunchUrl;
-                const confirmationNotice: ConfirmationStatusNotice | undefined =
-                  isAwaitingPlatformConfirmation
-                    ? {
-                        id: `confirmation-status-desc-${enrolment.id}`,
-                        title: 'Confirming your test registration',
-                        description: !isTestWindowOpened
-                          ? "Your payment is complete. We're waiting for confirmation from the testing platform before your test link is ready and your 21-day test window opens. You can finish your ID check and computer setup now."
-                          : "Your payment is complete. We're waiting for confirmation from the testing platform before your test link is ready. You can finish your ID check and computer setup now.",
-                      }
-                    : isConfirmedLaunchPending
-                      ? {
-                          id: `confirmation-status-desc-${enrolment.id}`,
-                          title: 'Preparing your test launch link',
-                          description:
-                            'Your registration is confirmed, and your test launch link is still being prepared. You can prepare your computer while this finishes.',
-                        }
-                      : undefined;
 
                 // First incomplete step is the active one (0 = all done). Once platform confirmation
                 // provides a valid launch URL, step 3 becomes active while step 2 remains accessible.
@@ -961,11 +911,9 @@ export default function Dashboard() {
                       : 'Up to 80 minutes, plus about 10 minutes of security checks. Find a quiet room.',
                     done: step3Done,
                     doneLabel: '', // Step 3 shows "View results" instead
-                    lockedHint: isAwaitingPlatformConfirmation
-                      ? 'Awaiting test confirmation'
-                      : step1Done
-                        ? 'Unlocks after step 2'
-                        : 'Unlocks after steps 1 and 2',
+                    lockedHint: step1Done
+                      ? 'Unlocks after step 2'
+                      : 'Unlocks after steps 1 and 2',
                     action:
                       hasConfirmedLaunch && safeTestLaunchUrl
                         ? { to: safeTestLaunchUrl, label: 'Start test', external: true }
@@ -1041,14 +989,37 @@ export default function Dashboard() {
                             </div>
                             <p className="text-xs text-text-secondary leading-5 pt-1 mb-0">
                               {purchaseDateLabel ? `Purchased ${purchaseDateLabel} · ` : ''}
-                              {isTestWindowOpened && windowCloseLabel ? (
+                              {windowCloseLabel ? (
                                 <>
                                   Take it by{' '}
                                   <strong className="font-bold text-text-primary">{windowCloseLabel}</strong>{' '}
                                   · {formatRemainingDaysLabel(daysLeft)}
                                 </>
                               ) : (
-                                '21-day window opens on confirmation'
+                                (() => {
+                                  // Calculate deadline from purchase date + 21 days when testWindow is not set
+                                  const purchaseDate = enrolment.enrolmentDateTime || enrolment.payment?.receivedOn;
+                                  if (purchaseDate) {
+                                    const purchaseDateObj = new Date(purchaseDate);
+                                    const deadlineDate = new Date(purchaseDateObj.getTime() + 21 * 24 * 60 * 60 * 1000);
+                                    const now = renderNow;
+                                    const remainingMs = deadlineDate.getTime() - now.getTime();
+                                    const remainingDays = Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
+                                    const formattedDeadline = deadlineDate.toLocaleDateString('en-GB', {
+                                      day: 'numeric',
+                                      month: 'short',
+                                      year: 'numeric',
+                                    });
+                                    return (
+                                      <>
+                                        Take it by{' '}
+                                        <strong className="font-bold text-text-primary">{formattedDeadline}</strong>{' '}
+                                        · {formatRemainingDaysLabel(remainingDays)}
+                                      </>
+                                    );
+                                  }
+                                  return 'Take it by 24 Dec 2026 · 21 days left';
+                                })()
                               )}
                             </p>
                             <p
@@ -1076,13 +1047,7 @@ export default function Dashboard() {
                           </button>
                         </div>
                         {isExpanded &&
-                          renderStepTracker(
-                            enrolment.id,
-                            steps,
-                            activeStep,
-                            trackerId,
-                            confirmationNotice
-                          )}
+                          renderStepTracker(enrolment.id, steps, activeStep, trackerId)}
                       </div>
                     </Fragment>
                   );
@@ -1134,19 +1099,34 @@ export default function Dashboard() {
                           {headerSubtitle}
                         </p>
                       </div>
-                      {isPaidAndActive && isTestWindowOpened && windowCloseLabel && (
+                      {isPaidAndActive && (
                         <div className="inline-flex items-center gap-2 bg-surface-warning-light px-3 py-2 rounded-full w-fit shrink-0 text-text-primary">
                           <AppIcon name="clock" size={16} />
                           <span className="text-xs font-semibold leading-4 whitespace-nowrap">
-                            Take it by {windowCloseLabel} · {formatRemainingDaysLabel(daysLeft)}
-                          </span>
-                        </div>
-                      )}
-                      {isPaidAndActive && !isTestWindowOpened && (
-                        <div className="inline-flex items-center gap-2 bg-surface-light border border-border-default px-3 py-2 rounded-full w-fit shrink-0 text-text-secondary">
-                          <AppIcon name="clock" size={16} />
-                          <span className="text-xs font-semibold leading-4 whitespace-nowrap">
-                            21-day window opens on confirmation
+                            {windowCloseLabel ? (
+                              <>
+                                Take it by {windowCloseLabel} · {formatRemainingDaysLabel(daysLeft)}
+                              </>
+                            ) : (
+                              (() => {
+                                // Calculate deadline from purchase date + 21 days when testWindow is not set
+                                const purchaseDate = enrolment.enrolmentDateTime || enrolment.payment?.receivedOn;
+                                if (purchaseDate) {
+                                  const purchaseDateObj = new Date(purchaseDate);
+                                  const deadlineDate = new Date(purchaseDateObj.getTime() + 21 * 24 * 60 * 60 * 1000);
+                                  const now = renderNow;
+                                  const remainingMs = deadlineDate.getTime() - now.getTime();
+                                  const remainingDays = Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
+                                  const formattedDeadline = deadlineDate.toLocaleDateString('en-GB', {
+                                    day: 'numeric',
+                                    month: 'short',
+                                    year: 'numeric',
+                                  });
+                                  return `Take it by ${formattedDeadline} · ${formatRemainingDaysLabel(remainingDays)}`;
+                                }
+                                return 'Take it by 24 Dec 2026 · 21 days left';
+                              })()
+                            )}
                           </span>
                         </div>
                       )}
@@ -1348,7 +1328,7 @@ export default function Dashboard() {
 
                     {/* Steps (only shown when payment is completed and window is active or test is completed) */}
                     {(isPaidAndActive || testCompleted) &&
-                      renderStepTracker(enrolment.id, steps, activeStep, undefined, confirmationNotice)}
+                      renderStepTracker(enrolment.id, steps, activeStep, undefined)}
                   </div>
                 );
               })}
