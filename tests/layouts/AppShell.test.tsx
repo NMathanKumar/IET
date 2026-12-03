@@ -65,15 +65,16 @@ describe('AppShell - Shared top bar (MSP-2715 extended)', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Test Check-in' })).toBeInTheDocument();
   });
 
-  it('renders the Purchase a Test action link on every route', () => {
+  it('renders the Purchase a Test action link on all routes except /book', () => {
     const routes = [
       '/dashboard',
       '/practice',
       '/results',
       '/settings',
-      '/book',
       '/test-prepare',
       '/check-in/about',
+      '/checkout',
+      '/purchase/return',
     ];
     for (const path of routes) {
       const { unmount } = renderAppShell(path);
@@ -81,7 +82,22 @@ describe('AppShell - Shared top bar (MSP-2715 extended)', () => {
       const link = screen.queryByRole('link', { name: /purchase a test/i });
       if (!link) throw new Error(`Purchase a Test link missing on ${path}`);
       expect(link).toBeInTheDocument();
+      expect(link).toHaveAttribute('href', '/book');
       unmount();
     }
+  });
+
+  it('omits the redundant top-right Purchase a Test button on the /book Purchase Test page while preserving header and navigation', () => {
+    renderAppShell('/book');
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Purchase Test' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '← Back to Dashboard' })).toHaveAttribute(
+      'href',
+      '/dashboard'
+    );
+    expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /purchase a test/i })).not.toBeInTheDocument();
+    // Mobile bottom nav retains Purchase Test link
+    expect(screen.getByRole('link', { name: /purchase test/i })).toHaveAttribute('href', '/book');
   });
 });

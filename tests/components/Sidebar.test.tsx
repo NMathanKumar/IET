@@ -75,6 +75,12 @@ describe('Sidebar', () => {
     expect(screen.getByRole('link', { name: 'Dashboard' })).not.toHaveClass('text-brand-primary');
   });
 
+  it('keeps Purchase Test highlighted in the sidebar on /book', () => {
+    renderSidebar('/book');
+    expect(screen.getByRole('link', { name: 'Purchase Test' })).toHaveClass('text-brand-primary');
+    expect(screen.getByRole('link', { name: 'Dashboard' })).not.toHaveClass('text-brand-primary');
+  });
+
   it('shows the display name, email and initials', () => {
     const { container } = renderSidebar();
     expect(screen.getByText('Agnes Lee')).toBeInTheDocument();
