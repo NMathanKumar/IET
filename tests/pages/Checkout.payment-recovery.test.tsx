@@ -219,8 +219,7 @@ describe('Checkout recovery & normal purchase flow (T23 / R4.1–R4.3)', () => {
     expect(mockCreateEnrolment).toHaveBeenCalledTimes(1);
     expect(mockCreatePaymentSession).toHaveBeenCalledTimes(1);
 
-    await userEvent.click(screen.getByRole('button', { name: /go to dashboard/i }));
-    expect(mockNavigate).toHaveBeenCalledWith('/dashboard', { replace: true });
+    expect(screen.getByRole('link', { name: /go to dashboard/i })).toHaveAttribute('href', '/dashboard');
   });
 
   it('shows sanitized error when 409 refresh fails or loadStripe resolves to null', async () => {
