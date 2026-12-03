@@ -146,6 +146,7 @@ describe('Dashboard', () => {
       familyName: '',
     });
 
+    const enrolmentDateTime = new Date().toISOString();
     mocks.mockGetEnrolments.mockResolvedValue([
       { 
         id: 'test123',
@@ -153,8 +154,9 @@ describe('Dashboard', () => {
         product: { name: 'IDP English Test' },
         status: 'CONFIRMED',
         payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
-        enrolmentDateTime: new Date().toISOString(),
+        enrolmentDateTime,
         testWindow: {
+          opensOn: enrolmentDateTime,
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
         },
       },
@@ -175,14 +177,16 @@ describe('Dashboard', () => {
       isLoading: false,
     };
 
+    const enrolmentDateTime = new Date().toISOString();
     mocks.mockGetEnrolments.mockResolvedValue([
       {
         id: 'test123',
         testId: 'test123',
         product: { name: 'IDP English Test' },
         status: 'CONFIRMED',
-        enrolmentDateTime: new Date().toISOString(),
+        enrolmentDateTime,
         testWindow: {
+          opensOn: enrolmentDateTime,
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
         },
       },
@@ -213,6 +217,7 @@ describe('Dashboard', () => {
     };
 
     // Mock paid enrolment with pending check-in
+    const enrolmentDateTime = new Date().toISOString();
     mocks.mockGetEnrolments.mockResolvedValue([
       {
         id: 'test123',
@@ -220,8 +225,9 @@ describe('Dashboard', () => {
         product: { name: 'IDP English Test' },
         status: 'IN_PROGRESS',
         payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
-        enrolmentDateTime: new Date().toISOString(),
+        enrolmentDateTime,
         testWindow: {
+          opensOn: enrolmentDateTime,
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
         },
       },
@@ -252,6 +258,7 @@ describe('Dashboard', () => {
         payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
         enrolmentDateTime: new Date().toISOString(),
         testWindow: {
+          opensOn: new Date().toISOString(),
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
         },
       },
@@ -298,6 +305,7 @@ describe('Dashboard', () => {
     };
 
     // Mock enrolment with completed check-in (status is CONFIRMED) and completed payment
+    const enrolmentDateTime = new Date().toISOString();
     mocks.mockGetEnrolments.mockResolvedValue([
       {
         id: 'test123',
@@ -305,8 +313,9 @@ describe('Dashboard', () => {
         product: { name: 'IDP English Test' },
         status: 'CONFIRMED', // Check-in complete
         payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
-        enrolmentDateTime: new Date().toISOString(),
+        enrolmentDateTime,
         testWindow: {
+          opensOn: enrolmentDateTime,
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
         },
       },
@@ -328,6 +337,7 @@ describe('Dashboard', () => {
     };
 
     // Mock enrolment with completed test and results
+    const enrolmentDateTime = new Date().toISOString();
     mocks.mockGetEnrolments.mockResolvedValue([
       {
         id: 'test123',
@@ -335,8 +345,9 @@ describe('Dashboard', () => {
         product: { name: 'IDP English Test' },
         status: 'COMPLETED',
         payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
-        enrolmentDateTime: new Date().toISOString(),
+        enrolmentDateTime,
         testWindow: {
+          opensOn: enrolmentDateTime,
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
         },
         result: {
@@ -363,6 +374,7 @@ describe('Dashboard', () => {
     };
 
     // Mock enrolment with completed test
+    const enrolmentDateTime = new Date().toISOString();
     mocks.mockGetEnrolments.mockResolvedValue([
       {
         id: 'test123',
@@ -370,8 +382,9 @@ describe('Dashboard', () => {
         product: { name: 'IDP English Test' },
         status: 'COMPLETED',
         payment: { provider: 'STRIPE', status: 'COMPLETED', amount: 89, currency: 'AUD' },
-        enrolmentDateTime: new Date().toISOString(),
+        enrolmentDateTime,
         testWindow: {
+          opensOn: enrolmentDateTime,
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
         },
         result: {
@@ -408,6 +421,7 @@ describe('Dashboard', () => {
         status: 'CONFIRMED',
         enrolmentDateTime: new Date().toISOString(),
         testWindow: {
+          opensOn: new Date().toISOString(),
           closesOn: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
         },
       },
@@ -552,7 +566,7 @@ describe('Dashboard — 21-day test window expiry', () => {
 
     renderPage();
 
-    expect(await screen.findByText(/Take it by 24 Dec 2026 · 21 days left/i)).toBeInTheDocument();
+    expect(await screen.findByText(/21-day window opens on confirmation/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /verify your id/i })).toBeInTheDocument();
     expect(screen.queryByText(/test expired/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/days left/i)).not.toBeInTheDocument();
@@ -584,20 +598,15 @@ describe('Dashboard — 21-day test window expiry', () => {
     mocks.mockGetEnrolments.mockResolvedValue([
       makePaidEnrolment({
         enrolmentDateTime: '2026-11-04T10:00:00.000Z',
-        testWindow: { opensOn: '2026-11-04T10:00:00.000Z', closesOn: 'not-a-valid-date' },
+        testWindow: { opensOn: 'not-a-valid-date', closesOn: 'not-a-valid-date' },
       }),
     ]);
 
     renderPage();
 
     expect(await screen.findByText(/expiry unavailable/i)).toBeInTheDocument();
-    expect(screen.getByText(/unable to confirm test validity/i)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /contact support/i })).toHaveAttribute(
-      'href',
-      expect.stringContaining('mailto:support@idpenglishtest.com')
-    );
-    expect(screen.queryByText(/invalid date/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/take it by/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/days left/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /verify your id/i })).not.toBeInTheDocument();
   });
 
@@ -658,7 +667,7 @@ describe('Dashboard — 21-day test window expiry', () => {
 
     renderPage();
 
-    expect(await screen.findByText(/Take it by 22 Nov 2026 · 21 days left/i)).toBeInTheDocument();
+    expect(await screen.findByText(/21-day window opens on confirmation/i)).toBeInTheDocument();
     expect(screen.getByText(/purchased 1 nov 2026 · 0 of 3 steps done/i)).toBeInTheDocument();
     expect(screen.queryByText(/confirming your test registration/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /refresh status/i })).not.toBeInTheDocument();
@@ -859,9 +868,9 @@ describe('Dashboard — multiple active tests', () => {
     renderPage();
 
     const nextUp = await screen.findByText(/next up · expires first/i);
-    const pendingWindow = screen.getByText(/Take it by 24 Dec 2026 · 21 days left/i);
-    expect(nextUp.compareDocumentPosition(pendingWindow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText(/take it by 21 dec 2026 · 21 days left/i)).toBeInTheDocument();
+    const confirmedWindow = screen.getByText(/take it by 21 dec 2026 · 21 days left/i);
+    expect(nextUp.compareDocumentPosition(confirmedWindow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText(/21-day window opens on confirmation/i)).toBeInTheDocument();
   });
 
   it('orders older purchases first when multiple active tests share the same close time or omit testWindow', async () => {

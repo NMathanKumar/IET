@@ -887,7 +887,7 @@ components:
         opensOn:
           type: string
           format: date-time
-          description: "When the enrolment was confirmed: the window opens"
+          description: "When the payment was completed: the window opens"
         closesOn:
           type: string
           format: date-time
@@ -895,7 +895,7 @@ components:
       required:
         - opensOn
         - closesOn
-      description: The time in which the test taker can take the test. It starts when the enrolment is confirmed
+      description: The time in which the test taker can take the test. It starts when the payment is completed
     Acknowledgement:
       type: object
       properties:

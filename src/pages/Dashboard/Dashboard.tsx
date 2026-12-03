@@ -996,30 +996,7 @@ export default function Dashboard() {
                                   · {formatRemainingDaysLabel(daysLeft)}
                                 </>
                               ) : (
-                                (() => {
-                                  // Calculate deadline from purchase date + 21 days when testWindow is not set
-                                  const purchaseDate = enrolment.enrolmentDateTime || enrolment.payment?.receivedOn;
-                                  if (purchaseDate) {
-                                    const purchaseDateObj = new Date(purchaseDate);
-                                    const deadlineDate = new Date(purchaseDateObj.getTime() + 21 * 24 * 60 * 60 * 1000);
-                                    const now = renderNow;
-                                    const remainingMs = deadlineDate.getTime() - now.getTime();
-                                    const remainingDays = Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
-                                    const formattedDeadline = deadlineDate.toLocaleDateString('en-GB', {
-                                      day: 'numeric',
-                                      month: 'short',
-                                      year: 'numeric',
-                                    });
-                                    return (
-                                      <>
-                                        Take it by{' '}
-                                        <strong className="font-bold text-text-primary">{formattedDeadline}</strong>{' '}
-                                        · {formatRemainingDaysLabel(remainingDays)}
-                                      </>
-                                    );
-                                  }
-                                  return 'Take it by 24 Dec 2026 · 21 days left';
-                                })()
+                                '21-day window opens on confirmation'
                               )}
                             </p>
                             <p
@@ -1108,24 +1085,7 @@ export default function Dashboard() {
                                 Take it by {windowCloseLabel} · {formatRemainingDaysLabel(daysLeft)}
                               </>
                             ) : (
-                              (() => {
-                                // Calculate deadline from purchase date + 21 days when testWindow is not set
-                                const purchaseDate = enrolment.enrolmentDateTime || enrolment.payment?.receivedOn;
-                                if (purchaseDate) {
-                                  const purchaseDateObj = new Date(purchaseDate);
-                                  const deadlineDate = new Date(purchaseDateObj.getTime() + 21 * 24 * 60 * 60 * 1000);
-                                  const now = renderNow;
-                                  const remainingMs = deadlineDate.getTime() - now.getTime();
-                                  const remainingDays = Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
-                                  const formattedDeadline = deadlineDate.toLocaleDateString('en-GB', {
-                                    day: 'numeric',
-                                    month: 'short',
-                                    year: 'numeric',
-                                  });
-                                  return `Take it by ${formattedDeadline} · ${formatRemainingDaysLabel(remainingDays)}`;
-                                }
-                                return 'Take it by 24 Dec 2026 · 21 days left';
-                              })()
+                              '21-day window opens on confirmation'
                             )}
                           </span>
                         </div>

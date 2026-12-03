@@ -113,8 +113,19 @@ export function getTestWindowStatus(
   const closeDate = resolveTestWindowCloseDate(testWindow.closesOn);
   const opensOnValid = opensOnDate !== null || testWindow.opensOn === undefined;
 
+  // If closesOn is explicitly provided but invalid, flag as invalid expiry (don't recover it from opensOn)
+  if (testWindow.closesOn !== undefined && testWindow.closesOn !== null && !closeDate) {
+    return {
+      closeDate: null,
+      daysLeft: 0,
+      isOpened: false,
+      isExpired: false,
+      hasInvalidOrMissingExpiry: true,
+    };
+  }
+
   // If closesOn is not available but opensOn is, calculate it as opensOn + 21 days
-  const effectiveCloseDate = closeDate || (opensOnDate ? new Date(opensOnDate.getTime() + 21 * DAY_MS) : null);
+  const effectiveCloseDate = closeDate || (opensOnDate && testWindow.closesOn === undefined ? new Date(opensOnDate.getTime() + 21 * DAY_MS) : null);
 
   if (!effectiveCloseDate || !opensOnValid) {
     return {
