@@ -26,7 +26,7 @@ function parseValidDate(isoDateTime?: string | null): Date | null {
 }
 
 /**
- * Format a valid Date or ISO date-time string for display (e.g. "1 Nov 2026").
+ * Format a valid Date or ISO date-time string for display in UTC (e.g. "24 Dec 2026").
  * Returns null if the input is missing or invalid so callers never render "Invalid Date".
  */
 export function formatDisplayDate(value: Date | string | null | undefined): string | null {
@@ -49,6 +49,7 @@ export function formatDisplayDate(value: Date | string | null | undefined): stri
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone: 'UTC',
   });
 }
 

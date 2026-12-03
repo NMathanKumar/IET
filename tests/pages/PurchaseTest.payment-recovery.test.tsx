@@ -400,7 +400,7 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
     expect(mockResumePendingPayment).not.toHaveBeenCalled();
   });
 
-  it('reuses existing enrolmentId when restarting an EXPIRED session while keeping normal purchase unblocked', async () => {
+  it('reuses existing enrolmentId when restarting an EXPIRED session while keeping Buy another test available', async () => {
     const refreshedSession = {
       enrolmentId: 'enrol-unpaid-1',
       checkoutSessionId: 'cs_new_after_expiry',
@@ -421,16 +421,42 @@ describe('PurchaseTest (/book) unpaid enrolment continuation (T23 / R4.1)', () =
       await screen.findByText(/last attempt 12 nov 2026 · payment session expired/i)
     ).toBeInTheDocument();
     expect(screen.getByText(/your previous checkout session expired/i)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /purchase test/i })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: /continue payment/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /buy another test/i })).toHaveAttribute(
       'href',
       '/checkout'
     );
+    expect(screen.queryByRole('link', { name: /purchase test/i })).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: /restart payment/i }));
 
     expect(mockCreatePaymentSession).toHaveBeenCalledWith('enrol-unpaid-1');
     expect(mockCreateEnrolment).not.toHaveBeenCalled();
 
+    const checkoutPage = await screen.findByTestId('checkout-page');
+    const navState = JSON.parse(checkoutPage.textContent || '{}');
+    expect(navState.enrolmentId).toBe('enrol-unpaid-1');
+    expect(navState.isRecovery).toBe(true);
+    expect(navState.paymentSession).toEqual(refreshedSession);
+  });
+
+  it('reuses existing enrolmentId when clicking hero Continue payment CTA for EXPIRED payment', async () => {
+    const refreshedSession = {
+      enrolmentId: 'enrol-unpaid-1',
+      checkoutSessionId: 'cs_hero_after_expiry',
+      clientSecret: 'cs_secret_hero_expiry',
+      publishableKey: 'pk_test_hero_expiry',
+      status: 'PENDING' as const,
+    };
+    mockGetEnrolments.mockResolvedValue([makeEnrolment(PaymentStatus.EXPIRED)]);
+    mockCreatePaymentSession.mockResolvedValueOnce(refreshedSession);
+
+    renderBookPage();
+
+    await userEvent.click(await screen.findByRole('button', { name: /continue payment/i }));
+
+    expect(mockCreatePaymentSession).toHaveBeenCalledWith('enrol-unpaid-1');
+    expect(mockCreateEnrolment).not.toHaveBeenCalled();
     const checkoutPage = await screen.findByTestId('checkout-page');
     const navState = JSON.parse(checkoutPage.textContent || '{}');
     expect(navState.enrolmentId).toBe('enrol-unpaid-1');

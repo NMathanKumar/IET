@@ -50,10 +50,11 @@ export enum ProductStatus {
 
 /**
  * Test Window
- * The time in which the test taker can take the test. Opens when the enrolment is confirmed.
+ * The time in which the test taker can take the test. Starts when payment is completed (MSP-2774),
+ * and is preserved when the enrolment is confirmed.
  */
 export interface TestWindow {
-  opensOn: string; // ISO 8601 date-time, When the enrolment was confirmed, the window opens
+  opensOn: string; // ISO 8601 date-time, When the payment was completed, the window opens
   closesOn: string; // ISO 8601 date-time, 21 days later, the last moment to take the test
 }
 

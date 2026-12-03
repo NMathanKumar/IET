@@ -360,6 +360,36 @@ describe('paymentErrors', () => {
       });
     });
 
+    it('opens the 21-day window for paid IN_PROGRESS enrolments once backend provides testWindow (MSP-2774)', () => {
+      expect(
+        getTestWindowStatus(
+          { opensOn, closesOn },
+          EnrolmentStatus.IN_PROGRESS,
+          new Date('2026-11-01T10:00:00.000Z')
+        )
+      ).toEqual({
+        closeDate: new Date(closesOn),
+        daysLeft: 21,
+        isOpened: true,
+        isExpired: false,
+        hasInvalidOrMissingExpiry: false,
+      });
+
+      expect(
+        getTestWindowStatus(
+          { opensOn, closesOn: undefined as unknown as string },
+          EnrolmentStatus.IN_PROGRESS,
+          new Date('2026-11-02T10:00:00.000Z')
+        )
+      ).toEqual({
+        closeDate: new Date(closesOn),
+        daysLeft: 20,
+        isOpened: true,
+        isExpired: false,
+        hasInvalidOrMissingExpiry: false,
+      });
+    });
+
     it('computes 21 days left from backend testWindow and decrements deterministically across logins', () => {
       expect(
         getTestWindowStatus(
@@ -486,11 +516,35 @@ describe('paymentErrors', () => {
       expect(formatRemainingDaysLabel(-5)).toBe('0 days left');
     });
 
-    it('formats valid display dates and rejects invalid ones safely', () => {
+    it('formats valid display dates in UTC consistently across timezones and rejects invalid ones safely', () => {
       expect(formatDisplayDate('2026-11-01T10:00:00.000Z')).toMatch(/1 Nov 2026/i);
+      expect(formatDisplayDate('2026-12-24T00:00:00.000Z')).toBe('24 Dec 2026');
+      expect(formatDisplayDate('2026-12-24T23:59:59.999Z')).toBe('24 Dec 2026');
       expect(formatDisplayDate(new Date('invalid'))).toBeNull();
       expect(formatDisplayDate('not-a-date')).toBeNull();
       expect(formatDisplayDate(null)).toBeNull();
+    });
+
+    it('keeps deadline formatting and remaining days consistent across late-UTC timezone boundaries', () => {
+      const opensAtLateUtc = '2026-12-03T23:30:00.000Z';
+      const closesAtLateUtc = '2026-12-24T23:30:00.000Z';
+
+      const explicitStatus = getTestWindowStatus(
+        { opensOn: opensAtLateUtc, closesOn: closesAtLateUtc },
+        EnrolmentStatus.IN_PROGRESS,
+        new Date('2026-12-03T23:30:00.000Z')
+      );
+      expect(explicitStatus.daysLeft).toBe(21);
+      expect(formatDisplayDate(explicitStatus.closeDate)).toBe('24 Dec 2026');
+
+      const derivedStatus = getTestWindowStatus(
+        { opensOn: opensAtLateUtc, closesOn: undefined as unknown as string },
+        EnrolmentStatus.IN_PROGRESS,
+        new Date('2026-12-24T23:29:59.999Z')
+      );
+      expect(derivedStatus.daysLeft).toBe(1);
+      expect(derivedStatus.isExpired).toBe(false);
+      expect(formatDisplayDate(derivedStatus.closeDate)).toBe('24 Dec 2026');
     });
   });
 

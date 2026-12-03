@@ -112,6 +112,16 @@ function renderDashboard() {
   );
 }
 
+function resetDashboardServiceMocks() {
+  mockGetEnrolments.mockReset();
+  mockGetTestTaker.mockReset();
+  mockResumePendingPayment.mockReset();
+  mockRetryFailedPayment.mockReset();
+  mockCreatePaymentSession.mockReset();
+  mockCreateEnrolment.mockReset();
+  jest.clearAllMocks();
+}
+
 describe('Dashboard payment status & recovery (MSP-332)', () => {
   const recoverySession = {
     enrolmentId: 'enrol-1',
@@ -122,10 +132,11 @@ describe('Dashboard payment status & recovery (MSP-332)', () => {
   };
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    resetDashboardServiceMocks();
     sessionStorage.clear();
     jest.mocked(hasSeenGuide).mockResolvedValue(true);
     mockGetTestTaker.mockResolvedValue({ givenName: 'Test' });
+    mockGetEnrolments.mockResolvedValue([]);
     mockResumePendingPayment.mockResolvedValue({
       enrolmentId: 'enrol-1',
       action: 'resume-pending',
@@ -659,21 +670,27 @@ describe('Dashboard payment status & recovery (MSP-332)', () => {
   it('prevents overlapping refetchEnrolments calls while a Refresh status request is in flight', async () => {
     let resolveRefresh: ((value: unknown[]) => void) | undefined;
     mockGetEnrolments
-      .mockResolvedValueOnce([makeEnrolment('COMPLETED', 'IN_PROGRESS')])
+      .mockResolvedValueOnce([makeEnrolment('PENDING', 'IN_PROGRESS')])
+      .mockResolvedValueOnce([makeEnrolment('PENDING', 'IN_PROGRESS')])
       .mockImplementationOnce(
         () =>
           new Promise((resolve) => {
             resolveRefresh = resolve;
           })
       );
+    mockCreatePaymentSession.mockRejectedValueOnce(
+      new ApiError(409, 'Conflict', 'The enrolment is already paid')
+    );
 
     renderDashboard();
+
+    await userEvent.click(await screen.findByRole('button', { name: /complete payment/i }));
 
     const refreshBtn = await screen.findByRole('button', { name: /refresh status/i });
     fireEvent.click(refreshBtn);
     fireEvent.click(refreshBtn);
 
-    expect(mockGetEnrolments).toHaveBeenCalledTimes(2);
+    expect(mockGetEnrolments).toHaveBeenCalledTimes(3);
 
     resolveRefresh?.([
       makeEnrolment('COMPLETED', 'CONFIRMED', {
@@ -753,8 +770,10 @@ describe('Dashboard payment status & recovery (MSP-332)', () => {
 
 describe('Dashboard downstream acknowledgement & test launch (R7.1)', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    resetDashboardServiceMocks();
+    sessionStorage.clear();
     (hasSeenGuide as jest.Mock).mockResolvedValue(true);
+    mockGetEnrolments.mockResolvedValue([]);
     mockGetTestTaker.mockResolvedValue({
       id: 'tt-1',
       givenName: 'Test',
@@ -763,11 +782,26 @@ describe('Dashboard downstream acknowledgement & test launch (R7.1)', () => {
     });
   });
 
-  it('shows awaiting-confirmation status for paid IN_PROGRESS enrolments and activates external Start test link after refresh to CONFIRMED', async () => {
+  it('shows awaiting-confirmation step hint without IN_PROGRESS confirmation banner or Refresh status', async () => {
+    const closesIn10Days = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
+    mockGetEnrolments.mockResolvedValue([
+      makeEnrolment('COMPLETED', 'IN_PROGRESS', { testWindowClosesOn: closesIn10Days }),
+    ]);
+
+    renderDashboard();
+
+    expect(await screen.findByText(/awaiting test confirmation/i)).toBeInTheDocument();
+    expect(screen.queryByText(/confirming your test registration/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/preparing your test launch link/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /refresh status/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /start test/i })).not.toBeInTheDocument();
+  });
+
+  it('shows Preparing your test launch link on CONFIRMED enrolments without a launch URL and activates Start test via Refresh status', async () => {
     const closesIn10Days = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
     mockGetEnrolments
       .mockResolvedValueOnce([
-        makeEnrolment('COMPLETED', 'IN_PROGRESS', { testWindowClosesOn: closesIn10Days }),
+        makeEnrolment('COMPLETED', 'CONFIRMED', { testWindowClosesOn: closesIn10Days }),
       ])
       .mockResolvedValueOnce([
         makeEnrolment('COMPLETED', 'CONFIRMED', {
@@ -783,8 +817,7 @@ describe('Dashboard downstream acknowledgement & test launch (R7.1)', () => {
 
     renderDashboard();
 
-    expect(await screen.findByText(/confirming your test registration/i)).toBeInTheDocument();
-    expect(screen.getByText(/awaiting test confirmation/i)).toBeInTheDocument();
+    expect(await screen.findByText(/preparing your test launch link/i)).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /start test/i })).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: /refresh status/i }));
@@ -793,16 +826,16 @@ describe('Dashboard downstream acknowledgement & test launch (R7.1)', () => {
     expect(launchLink).toHaveAttribute('href', 'https://speaknow.example.com/start/abc');
     expect(launchLink).toHaveAttribute('target', '_blank');
     expect(launchLink).toHaveAttribute('rel', 'noopener noreferrer');
-    expect(screen.queryByText(/confirming your test registration/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/preparing your test launch link/i)).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /get computer ready/i })).toHaveAttribute(
       'href',
       '/test-prepare'
     );
   });
 
-  it('rejects non-https acknowledgement launch URLs on CONFIRMED enrolments and falls back safely', async () => {
+  it('rejects non-https acknowledgement launch URLs on CONFIRMED enrolments and falls back to launch preparation with Refresh status', async () => {
     const closesIn10Days = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
-    mockGetEnrolments.mockResolvedValueOnce([
+    mockGetEnrolments.mockResolvedValue([
       makeEnrolment('COMPLETED', 'CONFIRMED', {
         testWindowClosesOn: closesIn10Days,
         acknowledgement: {
@@ -824,10 +857,37 @@ describe('Dashboard downstream acknowledgement & test launch (R7.1)', () => {
     );
   });
 
+  it('never renders Start test or launch preparation notice when a CONFIRMED enrolment window has expired', async () => {
+    const expiredClosesOn = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+    mockGetEnrolments.mockResolvedValue([
+      makeEnrolment('COMPLETED', 'CONFIRMED', {
+        id: 'enrol-expired-url',
+        testWindowClosesOn: expiredClosesOn,
+        acknowledgement: {
+          testUrl: 'https://speaknow.example.com/start/expired',
+          createdOn: '2026-04-01T00:00:00.000Z',
+          modifiedOn: '2026-04-01T00:00:00.000Z',
+        },
+      }),
+      makeEnrolment('COMPLETED', 'CONFIRMED', {
+        id: 'enrol-expired-no-url',
+        testWindowClosesOn: expiredClosesOn,
+      }),
+    ]);
+
+    renderDashboard();
+
+    expect(await screen.findAllByText(/your 21-day test window has expired/i)).toHaveLength(2);
+    expect(screen.queryByRole('link', { name: /start test/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/preparing your test launch link/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /refresh status/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: /start a new purchase/i })).toHaveLength(2);
+  });
+
   it('surfaces ready summary and external Start test link on expanded secondary CONFIRMED enrolment cards', async () => {
     const closesIn5Days = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
     const closesIn10Days = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
-    mockGetEnrolments.mockResolvedValueOnce([
+    mockGetEnrolments.mockResolvedValue([
       makeEnrolment('COMPLETED', 'IN_PROGRESS', {
         id: 'enrol-1',
         testWindowClosesOn: closesIn5Days,
@@ -860,36 +920,39 @@ describe('Dashboard downstream acknowledgement & test launch (R7.1)', () => {
     );
   });
 
-  it('shows pending-window messaging without inventing a 21-day deadline when paid IN_PROGRESS lacks testWindow', async () => {
+  it('shows pending-window messaging without inventing a 21-day deadline when paid IN_PROGRESS lacks testWindow and updates in place on Refresh status', async () => {
+    const closesIn10Days = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
+    const closesIn21Days = new Date(Date.now() + 21 * 24 * 60 * 60 * 1000).toISOString();
     mockGetEnrolments
       .mockResolvedValueOnce([
+        makeEnrolment('COMPLETED', 'CONFIRMED', {
+          id: 'enrol-confirmed-prep',
+          testWindowClosesOn: closesIn10Days,
+        }),
         makeEnrolment('COMPLETED', 'IN_PROGRESS', {
+          id: 'enrol-unopened',
           enrolmentDateTime: '2026-11-01T10:00:00.000Z',
           paymentReceivedOn: '2026-11-01T10:00:00.000Z',
         }),
       ])
       .mockResolvedValueOnce([
-        {
-          ...makeEnrolment('COMPLETED', 'CONFIRMED', {
-            testWindowClosesOn: new Date(Date.now() + 21 * 24 * 60 * 60 * 1000).toISOString(),
-            acknowledgement: {
-              externalSystemId: 'sn-open-1',
-              testUrl: 'https://speaknow.example.com/start/opened',
-              createdOn: '2026-11-02T10:00:00.000Z',
-              modifiedOn: '2026-11-02T10:00:00.000Z',
-            },
-          }),
-        },
+        makeEnrolment('COMPLETED', 'CONFIRMED', {
+          id: 'enrol-unopened',
+          testWindowClosesOn: closesIn21Days,
+          acknowledgement: {
+            externalSystemId: 'sn-open-1',
+            testUrl: 'https://speaknow.example.com/start/opened',
+            createdOn: '2026-11-02T10:00:00.000Z',
+            modifiedOn: '2026-11-02T10:00:00.000Z',
+          },
+        }),
       ]);
 
     renderDashboard();
 
     expect(await screen.findByText(/21-day window opens on confirmation/i)).toBeInTheDocument();
-    expect(
-      screen.getByText(/waiting for confirmation from the testing platform before your test link is ready and your 21-day test window opens/i)
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/take it by/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/days left/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/confirming your test registration/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/21 days left/i)).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: /refresh status/i }));
 

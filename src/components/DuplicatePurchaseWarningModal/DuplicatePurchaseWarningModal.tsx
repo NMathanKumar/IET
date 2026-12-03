@@ -95,7 +95,7 @@ export default function DuplicatePurchaseWarningModal({
                   →
                 </span>
                 <span>
-                  Your test is valid for <strong className="text-ink">21 days</strong> once your registration is confirmed.
+                  Your test is valid for <strong className="text-ink">21 days</strong> from purchase.
                 </span>
               </div>
               <div className="flex items-start gap-2.5 text-[13px] text-slate leading-[1.5]">

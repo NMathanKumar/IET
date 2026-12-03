@@ -335,13 +335,14 @@ export default function PurchaseReturn() {
     );
   }
 
-  // Success state (preserves payment confirmation without inventing an unopened test window)
+  // Success state (preserves payment confirmation without inventing an unopened or invalid test window)
   if (success && enrolment) {
     const windowStatus = getTestWindowStatus(enrolment.testWindow, enrolment.status);
     const closesOnLabel = windowStatus.isOpened
       ? formatDisplayDate(windowStatus.closeDate)
       : null;
     const isWindowNotOpenedYet = !enrolment.testWindow && enrolment.status !== 'CONFIRMED';
+    const hasInvalidOrMissingExpiry = windowStatus.hasInvalidOrMissingExpiry;
     const fullName = enrolment.userProfile
       ? `${enrolment.userProfile.givenName} ${enrolment.userProfile.familyName}`
       : 'your ID profile';
@@ -401,6 +402,11 @@ export default function PurchaseReturn() {
                 </>
               ) : isWindowNotOpenedYet ? (
                 <>Your 21-day test window will open once your test registration is confirmed. </>
+              ) : hasInvalidOrMissingExpiry ? (
+                <>
+                  Expiry unavailable — we could not confirm the expiry date for this test. Please
+                  check your dashboard shortly or contact support.{' '}
+                </>
               ) : null}
               Here&apos;s what happens next.
             </p>

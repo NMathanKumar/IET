@@ -49,7 +49,7 @@ This SPA implements the **Test Taker** experience across account onboarding, pro
 | **Payments** | Stripe (`@stripe/stripe-js`, `@stripe/react-stripe-js`) | `^10.3.0` / `^7.1.0` (Embedded Checkout) |
 | **Charts** | Recharts | `^2.15.4` |
 | **Styling** | Tailwind CSS v4 + CSS design tokens | `^4.3.5` (`src/styles/variables.css`, `src/styles/tailwind.css`) |
-| **Testing** | Jest + React Testing Library + MSW | Jest `^29.7.0`, RTL `^14.1.0`, MSW `^1.3.0` |
+| **Testing** | Jest + React Testing Library | Jest `^29.7.0`, RTL `^14.1.0` |
 | **Linting & Formatting** | ESLint + Prettier | ESLint `^8.54.0`, Prettier `^3.1.0` |
 | **Infrastructure** | AWS CDK v2 (`aws-cdk-lib`, `aws-cdk`) | `^2.278.0` (`tsx` runtime for `infra/app.ts`) |
 
@@ -90,7 +90,6 @@ This SPA implements the **Test Taker** experience across account onboarding, pro
 │   │   ├── PaymentFailureCard.tsx    # Shared payment failure & retry recovery card
 │   │   ├── Sidebar/                  # Authenticated navigation sidebar
 │   │   ├── auth/                     # SignIn, SignUp, ConfirmSignUp
-│   │   ├── callback/                 # Callback component
 │   │   └── common/                   # Reusable UI primitives (MSP-2011; see common/README.md)
 │   ├── config/
 │   │   ├── amplifyConfig.ts          # Direct Amplify v6 Cognito User Pool config
@@ -122,11 +121,10 @@ This SPA implements the **Test Taker** experience across account onboarding, pro
 │   │   ├── auth.ts                   # Direct Cognito auth wrappers
 │   │   ├── product.ts                # `GET /public/v1/products`
 │   │   ├── index.ts                  # `EnrolmentService` namespace export
-│   │   ├── types/api.types.ts        # Shared API wrapper types
 │   │   └── enrolment/                # Enrolment, Payment, TestTaker API modules & OpenAPI types
 │   ├── styles/                       # `variables.css` (Layer 1), `tailwind.css` (@theme), `index.css`
 │   ├── types/                        # App-level types (`product.ts`, declarations)
-│   └── utils/                        # `paymentErrors.ts`, `checkIn.ts`, `onboarding.ts`, `clearAuth.ts`, `pendingProfileStorage.ts`
+│   └── utils/                        # `paymentErrors.ts`, `checkIn.ts`, `onboarding.ts`, `pendingProfileStorage.ts`
 └── tests/                            # Jest unit tests mirroring `src/` + `tests/integration/`
 ```
 

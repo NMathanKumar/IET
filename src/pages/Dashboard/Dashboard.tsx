@@ -39,12 +39,12 @@ const HIGHLIGHT_DURATION_MS = 2500;
 
 const getTestCardId = (enrolmentId: string) => `test-card-${enrolmentId}`;
 
-/** Day and month only, e.g. "27 Nov", for dates inside a sentence. */
+/** Day and month only in UTC, e.g. "27 Nov", for dates inside a sentence. */
 function formatDayMonth(value: Date | string | null | undefined): string | null {
   if (!value) return null;
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 }
 
 interface DashboardStepAction {
@@ -62,6 +62,12 @@ interface DashboardStep {
   lockedHint: string;
   action?: DashboardStepAction;
   secondaryAction?: { to: string; label: string };
+}
+
+interface LaunchPreparationNotice {
+  id: string;
+  title: string;
+  description: string;
 }
 
 /** The deadline-ordered active tests: paid, not taken, and not expired or invalid. */
@@ -493,9 +499,32 @@ export default function Dashboard() {
     enrolmentId: string,
     steps: DashboardStep[],
     activeStep: number,
-    trackerId?: string
+    trackerId?: string,
+    launchPreparationNotice?: LaunchPreparationNotice
   ) => (
     <div id={trackerId}>
+      {launchPreparationNotice && (
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5 p-4 mt-5 bg-surface-light border border-border-default rounded-md">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-text-primary mb-1">
+              {launchPreparationNotice.title}
+            </p>
+            <p id={launchPreparationNotice.id} className="text-xs text-text-secondary mb-0">
+              {launchPreparationNotice.description}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="medium"
+            aria-describedby={launchPreparationNotice.id}
+            className="shrink-0 whitespace-nowrap self-start sm:self-center"
+            onClick={() => void refetchEnrolments()}
+          >
+            Refresh status
+          </Button>
+        </div>
+      )}
       <ol className="list-none m-0 p-0 pt-6">
         {steps.map((step, index) => {
           const isActive = activeStep === step.number;
@@ -833,7 +862,8 @@ export default function Dashboard() {
                     isLocalCheckInComplete(enrolment.id));
                 const testCompleted = isPaid && enrolment.status === 'COMPLETED';
 
-                // Use only the backend-opened testWindow; never invent a start/close date on payment alone.
+                // Use only the backend-opened testWindow (opened on payment completion per MSP-2774);
+                // never invent a start/close date when absent.
                 const {
                   closeDate: windowCloseDate,
                   daysLeft,
@@ -860,8 +890,21 @@ export default function Dashboard() {
                   enrolment.acknowledgement?.testUrl
                 );
                 const isConfirmedByPlatform = isPaid && enrolment.status === 'CONFIRMED';
+                const isAwaitingPlatformConfirmation =
+                  isPaidAndActive && enrolment.status === 'IN_PROGRESS';
                 const hasConfirmedLaunch =
                   isPaidAndActive && isConfirmedByPlatform && Boolean(safeTestLaunchUrl);
+                const isConfirmedLaunchPending =
+                  isPaidAndActive && isConfirmedByPlatform && !safeTestLaunchUrl;
+                const launchPreparationNotice: LaunchPreparationNotice | undefined =
+                  isConfirmedLaunchPending
+                    ? {
+                        id: `launch-prep-status-desc-${enrolment.id}`,
+                        title: 'Preparing your test launch link',
+                        description:
+                          'Your registration is confirmed, and your test launch link is still being prepared. You can prepare your computer while this finishes.',
+                      }
+                    : undefined;
 
                 // First incomplete step is the active one (0 = all done). Once platform confirmation
                 // provides a valid launch URL, step 3 becomes active while step 2 remains accessible.
@@ -911,9 +954,11 @@ export default function Dashboard() {
                       : 'Up to 80 minutes, plus about 10 minutes of security checks. Find a quiet room.',
                     done: step3Done,
                     doneLabel: '', // Step 3 shows "View results" instead
-                    lockedHint: step1Done
-                      ? 'Unlocks after step 2'
-                      : 'Unlocks after steps 1 and 2',
+                    lockedHint: isAwaitingPlatformConfirmation
+                      ? 'Awaiting test confirmation'
+                      : step1Done
+                        ? 'Unlocks after step 2'
+                        : 'Unlocks after steps 1 and 2',
                     action:
                       hasConfirmedLaunch && safeTestLaunchUrl
                         ? { to: safeTestLaunchUrl, label: 'Start test', external: true }
@@ -989,7 +1034,7 @@ export default function Dashboard() {
                             </div>
                             <p className="text-xs text-text-secondary leading-5 pt-1 mb-0">
                               {purchaseDateLabel ? `Purchased ${purchaseDateLabel} · ` : ''}
-                              {windowCloseLabel ? (
+                              {isTestWindowOpened && windowCloseLabel ? (
                                 <>
                                   Take it by{' '}
                                   <strong className="font-bold text-text-primary">{windowCloseLabel}</strong>{' '}
@@ -1024,7 +1069,13 @@ export default function Dashboard() {
                           </button>
                         </div>
                         {isExpanded &&
-                          renderStepTracker(enrolment.id, steps, activeStep, trackerId)}
+                          renderStepTracker(
+                            enrolment.id,
+                            steps,
+                            activeStep,
+                            trackerId,
+                            launchPreparationNotice
+                          )}
                       </div>
                     </Fragment>
                   );
@@ -1076,17 +1127,19 @@ export default function Dashboard() {
                           {headerSubtitle}
                         </p>
                       </div>
-                      {isPaidAndActive && (
+                      {isPaidAndActive && isTestWindowOpened && windowCloseLabel && (
                         <div className="inline-flex items-center gap-2 bg-surface-warning-light px-3 py-2 rounded-full w-fit shrink-0 text-text-primary">
                           <AppIcon name="clock" size={16} />
                           <span className="text-xs font-semibold leading-4 whitespace-nowrap">
-                            {windowCloseLabel ? (
-                              <>
-                                Take it by {windowCloseLabel} · {formatRemainingDaysLabel(daysLeft)}
-                              </>
-                            ) : (
-                              '21-day window opens on confirmation'
-                            )}
+                            Take it by {windowCloseLabel} · {formatRemainingDaysLabel(daysLeft)}
+                          </span>
+                        </div>
+                      )}
+                      {isPaidAndActive && !isTestWindowOpened && (
+                        <div className="inline-flex items-center gap-2 bg-surface-light border border-border-default px-3 py-2 rounded-full w-fit shrink-0 text-text-secondary">
+                          <AppIcon name="clock" size={16} />
+                          <span className="text-xs font-semibold leading-4 whitespace-nowrap">
+                            21-day window opens on confirmation
                           </span>
                         </div>
                       )}
@@ -1288,7 +1341,13 @@ export default function Dashboard() {
 
                     {/* Steps (only shown when payment is completed and window is active or test is completed) */}
                     {(isPaidAndActive || testCompleted) &&
-                      renderStepTracker(enrolment.id, steps, activeStep, undefined)}
+                      renderStepTracker(
+                        enrolment.id,
+                        steps,
+                        activeStep,
+                        undefined,
+                        launchPreparationNotice
+                      )}
                   </div>
                 );
               })}

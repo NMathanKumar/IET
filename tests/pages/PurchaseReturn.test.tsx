@@ -190,10 +190,49 @@ describe('PurchaseReturn Page', () => {
       expect(screen.getByText('22 Nov 2026')).toBeInTheDocument();
     });
 
-    it('renders safely without inventing a date when closesOn is invalid', async () => {
+    it('displays the 21-day deadline immediately when paid IN_PROGRESS enrolment returns testWindow (MSP-2774)', async () => {
       jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
         {
           id: 'enrol-123',
+          status: 'IN_PROGRESS',
+          enrolmentDateTime: '2026-11-01T10:00:00.000Z',
+          userProfile: { givenName: 'Jane', familyName: 'Doe' },
+          product: {
+            id: 'prod-hst',
+            name: 'HST',
+            fee: { country: 'AUS', currency: 'AUD', basePrice: 89 },
+          },
+          testWindow: {
+            opensOn: '2026-11-01T10:00:00.000Z',
+            closesOn: '2026-11-22T10:00:00.000Z',
+          },
+          payment: {
+            checkoutSessionId: 'cs_test_123',
+            status: 'COMPLETED',
+            amount: 89,
+            currency: 'AUD',
+            provider: 'STRIPE',
+            createdOn: '2026-11-01T09:59:00Z',
+            receivedOn: '2026-11-01T10:00:00.000Z',
+          },
+        },
+      ] as any);
+
+      const { render: renderComponent } = renderPage('cs_test_123');
+      renderComponent();
+
+      expect(await screen.findByText(/take it any time before/i)).toBeInTheDocument();
+      expect(screen.getByText('22 Nov 2026')).toBeInTheDocument();
+      expect(
+        screen.queryByText(/your 21-day test window will open once your test registration is confirmed/i)
+      ).not.toBeInTheDocument();
+    });
+
+    it('renders safely without inventing a date and surfaces Expiry unavailable when closesOn is invalid', async () => {
+      jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
+        {
+          id: 'enrol-123',
+          status: 'IN_PROGRESS',
           enrolmentDateTime: '2024-11-23T10:00:00Z',
           userProfile: { givenName: 'Jane', familyName: 'Doe' },
           product: {
@@ -222,7 +261,45 @@ describe('PurchaseReturn Page', () => {
       await waitFor(() => {
         expect(screen.getByText(/payment confirmed/i)).toBeInTheDocument();
       });
+      expect(screen.getByText(/expiry unavailable/i)).toBeInTheDocument();
       expect(screen.queryByText(/invalid date/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/take it any time before/i)).not.toBeInTheDocument();
+    });
+
+    it('surfaces Expiry unavailable without inventing a deadline when CONFIRMED enrolment lacks testWindow', async () => {
+      jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
+        {
+          id: 'enrol-123',
+          status: 'CONFIRMED',
+          enrolmentDateTime: '2024-11-23T10:00:00Z',
+          userProfile: { givenName: 'Jane', familyName: 'Doe' },
+          product: {
+            id: 'prod-hst',
+            name: 'HST',
+            fee: { country: 'AUS', currency: 'AUD', basePrice: 89 },
+          },
+          testWindow: undefined,
+          payment: {
+            checkoutSessionId: 'cs_test_123',
+            status: 'COMPLETED',
+            amount: 89,
+            currency: 'AUD',
+            provider: 'STRIPE',
+            createdOn: '2025-01-15T09:30:00Z',
+          },
+        },
+      ] as any);
+
+      const { render: renderComponent } = renderPage('cs_test_123');
+      renderComponent();
+
+      await waitFor(() => {
+        expect(screen.getByText(/payment confirmed/i)).toBeInTheDocument();
+      });
+      expect(screen.getByText(/expiry unavailable/i)).toBeInTheDocument();
+      expect(
+        screen.queryByText(/your 21-day test window will open once your test registration is confirmed/i)
+      ).not.toBeInTheDocument();
       expect(screen.queryByText(/take it any time before/i)).not.toBeInTheDocument();
     });
 

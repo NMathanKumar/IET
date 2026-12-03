@@ -555,7 +555,7 @@ export default function PurchaseTest() {
                   View your tests on Dashboard →
                 </Link>
               </div>
-            ) : unpaidEnrolment && isUnpaidFailed ? (
+            ) : unpaidEnrolment && !isUnpaidPending ? (
               <div className="flex flex-col gap-2.5">
                 <button
                   type="button"

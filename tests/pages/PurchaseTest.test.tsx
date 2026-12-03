@@ -587,10 +587,37 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     });
     expect(screen.getByText(/awaiting testing platform confirmation/i)).toBeInTheDocument();
     expect(
-      screen.getByText(/once your registration is confirmed/i)
+      screen.getByText((_, node) => node?.textContent === 'Your test is valid for 21 days from purchase.')
     ).toBeInTheDocument();
     expect(screen.queryByText(/valid until/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/from the date of purchase/i)).not.toBeInTheDocument();
+  });
+
+  it('shows the opened 21-day expiry date in the duplicate-purchase modal for paid IN_PROGRESS enrolments with testWindow (MSP-2774)', async () => {
+    const futureClosesOn = new Date(Date.now() + 21 * 24 * 60 * 60 * 1000).toISOString();
+    mocks.mockGetEnrolments.mockResolvedValue([
+      makeEnrolment({
+        status: EnrolmentStatus.IN_PROGRESS,
+        testWindow: {
+          opensOn: '2026-11-01T10:00:00.000Z',
+          closesOn: futureClosesOn,
+        },
+      }),
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/book']}>
+        <PurchaseTest />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/valid until/i)).toBeInTheDocument();
+    expect(
+      screen.getByText((_, node) => node?.textContent === 'Your test is valid for 21 days from purchase.')
+    ).toBeInTheDocument();
   });
 
   it('keeps purchase eligibility independent of a COMPLETED test lacking backend result data (R6.3)', async () => {
