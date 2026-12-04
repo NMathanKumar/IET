@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { loadStripe } from '@stripe/stripe-js';
 import { EmbeddedCheckoutProvider, EmbeddedCheckout } from '@stripe/react-stripe-js';
 import { Button } from '@components/common/Button';
@@ -123,7 +123,13 @@ export default function Checkout() {
       const session = state.paymentSession;
       const recoveryEnrolmentId = state.enrolmentId || session.enrolmentId;
       if (!recoveryEnrolmentId || !session.clientSecret || !session.publishableKey) {
-        setError(mapPaymentApiError(null));
+        setLoading(false);
+        setError({
+          kind: 'validation',
+          title: 'Unable to complete payment',
+          message: 'Failed to load checkout. The payment session is incomplete. Please check your dashboard before trying again.',
+          canStartNewPurchase: false,
+        });
         return;
       }
 
@@ -244,13 +250,25 @@ export default function Checkout() {
         return;
       }
 
+      if (!session.clientSecret || !session.publishableKey) {
+        setError({
+          kind: 'validation',
+          title: 'Unable to start checkout',
+          message: 'Initializing payment form. The payment service did not return the information required to open checkout.',
+          canStartNewPurchase: true,
+        });
+        setLoading(false);
+        return;
+      }
+
       await mountStripeCheckout(session);
     } catch (err) {
       if (!isMountedRef.current) {
         return;
       }
       const mapped = mapPaymentApiError(err);
-      if (mapped.kind === 'already-paid') {
+      const errorStatus = (err as { status?: number } | null)?.status;
+      if (mapped.kind === 'already-paid' || errorStatus === 409) {
         sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
         if (typeof EnrolmentService.getEnrolments === 'function') {
           try {
@@ -493,28 +511,46 @@ export default function Checkout() {
     );
   }
 
-  // Get the fee for Australia (or first available fee)
-  const ausFee = selectedProduct.fees.find((f: { country: string }) => f.country === 'AUS') || selectedProduct.fees[0];
-  const price = ausFee?.basePrice ?? 89;
-  const currency = ausFee?.currency ?? 'AUD';
+  // Product name and fee come from the public products API or enrolment snapshot.
+  const selectedFee =
+    selectedProduct.fees.find((fee) => fee.country === 'AUS') ?? selectedProduct.fees[0];
+  const price =
+    selectedFee && Number.isFinite(selectedFee.basePrice)
+      ? selectedFee.basePrice
+      : null;
+  const currency = selectedFee?.currency;
+  const priceLabel = price !== null && currency ? `$${price} ${currency}` : 'Price unavailable';
 
   return (
     <>
-      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-4">
+      <div className="max-w-[900px] mx-auto pb-12 px-4 sm:px-6 md:px-0">
         <div className="max-w-[600px]">
+          {/* Loading state while Stripe is initializing */}
+          {!paymentReady && (
+            <div role="status" aria-live="polite" aria-busy="true" className="text-center py-8">
+              <div
+                aria-hidden="true"
+                className="inline-block animate-spin rounded-full h-12 w-12 border-4 border-brand-primary border-t-transparent mb-4"
+              ></div>
+              <p className="text-[15px] font-bold text-ink m-0">Setting up your payment...</p>
+              <p className="text-[13px] text-slate mt-2 mb-0">
+                Please wait while we prepare your secure payment form
+              </p>
+            </div>
+          )}
 
-          {/* Order Summary Card */}
-          <Card 
-            bordered={true}
-            padding="lg"
-            shadow="sm"
-            className="bg-surface-brand border-accent-yellow mb-8"
-          >
-            <div className="flex items-start justify-between mb-2">
-              <div>
-                <span className="text-[15px] font-bold text-ink">
+          {paymentReady && (
+            <div
+              data-testid="checkout-test-summary"
+              className="mb-6 rounded-[15px] border border-[#F8D98B] bg-white px-8 py-6 shadow-[0_4px_16px_rgba(35,45,63,0.06)]"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <h2 className="m-0 text-[20px] font-black leading-7 text-ink">
                   {selectedProduct.name}
-                </span>
+                </h2>
+                <p className="m-0 whitespace-nowrap text-[20px] font-black leading-7 text-ink">
+                  {priceLabel}
+                </p>
               </div>
               <span className="text-[18px] font-black text-ink">${price} {currency}</span>
             </div>
@@ -531,7 +567,7 @@ export default function Checkout() {
                 ))}
               </div>
             </div>
-          </Card>
+          )}
 
           {/* Payment Form Section */}
           <div className="mb-8">

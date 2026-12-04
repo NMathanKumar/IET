@@ -130,6 +130,10 @@ export default function PurchaseTest() {
         if (paid) {
           setShowDuplicateWarning(true);
         }
+
+        setEnrolments(fetched);
+        const paid = fetched.find(isPaidAndUntaken) ?? null;
+        setExistingEnrolment(paid);
       } catch {
         // Non-blocking — if the check fails (e.g. not yet logged in), proceed normally
       } finally {
@@ -200,9 +204,39 @@ export default function PurchaseTest() {
   const price = ausFee?.basePrice ?? 89;
   const currency = ausFee?.currency ?? 'AUD';
 
-  // Handle purchase button click - store product in navigation state
-  const handlePurchaseClick = () => {
-    console.log('🎯 [PurchaseTest] Navigating to checkout with product:', displayProduct.id);
+  const handleAlreadyPaidRecovery = async (
+    enrolmentId: string,
+    fallbackError?: PaymentUiError
+  ): Promise<boolean> => {
+    if (sessionStorage.getItem(PENDING_ENROLMENT_KEY) === enrolmentId) {
+      sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
+    }
+
+    try {
+      const refreshed = (await getEnrolments()) ?? [];
+      if (!isMountedRef.current) {
+        return false;
+      }
+
+      setEnrolments(refreshed);
+      setExistingEnrolment(refreshed.find(isPaidAndUntaken) ?? null);
+
+      const refreshedEnrolment = refreshed.find((e) => e.id === enrolmentId) ?? null;
+      if (refreshedEnrolment && isPaymentCompleted(refreshedEnrolment)) {
+        setCtaError(null);
+        setPaidRecoveryEnrolment(refreshedEnrolment);
+        return true;
+      }
+    } catch {
+      if (!isMountedRef.current) {
+        return false;
+      }
+    }
+
+    if (fallbackError) {
+      setCtaError(fallbackError);
+    }
+    return false;
   };
 
   const handleAlreadyPaidRecovery = async (
@@ -335,13 +369,19 @@ export default function PurchaseTest() {
 
   return (
     <>
-      {/* Duplicate purchase warning modal */}
-      {existingEnrolment && (
+      {/* Duplicate purchase warning modal - only show when user clicked purchase button */}
+      {existingEnrolment && hasClickedPurchaseButtonRef.current && (
         <DuplicatePurchaseWarningModal
           isOpen={showDuplicateWarning}
           enrolment={existingEnrolment}
-          onGoToTest={() => navigate('/dashboard')}
-          onBuyAnother={() => setShowDuplicateWarning(false)}
+          onGoToTest={() => {
+            setShowDuplicateWarning(false);
+            navigate('/dashboard');
+          }}
+          onBuyAnother={() => {
+            setShowDuplicateWarning(false);
+            navigate('/checkout', { state: { product: displayProduct } });
+          }}
         />
       )}
       <div className="max-w-[900px] mx-auto pb-12">

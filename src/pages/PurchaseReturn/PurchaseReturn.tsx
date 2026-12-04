@@ -420,6 +420,8 @@ export default function PurchaseReturn() {
                   Expiry unavailable — we could not confirm the expiry date for this test. Please
                   check your dashboard shortly or contact support.{' '}
                 </>
+              ) : isWindowNotOpenedYet ? (
+                <>Your 21-day test window will open once your test registration is confirmed. </>
               ) : null}
               Here&apos;s what happens next.
             </p>
