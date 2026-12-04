@@ -4,6 +4,7 @@ import PurchaseTest from '@pages/PurchaseTest/PurchaseTest';
 import type { Product } from '@types';
 import type { Enrolment } from '@services/enrolment';
 import { EnrolmentStatus, PaymentStatus } from '@services/enrolment/types/shared.types';
+import { formatDisplayDate } from '@utils/paymentErrors';
 
 // Mock useNavigate so we can assert navigation calls
 const mockNavigate = jest.fn();
@@ -232,7 +233,7 @@ describe('PurchaseTest', () => {
     await waitFor(
       () => {
         // Find the Purchase Test button by its text
-        const purchaseButton = screen.getByRole('button', {
+        const purchaseButton = screen.getByRole('link', {
           name: /purchase test →/i,
         });
         expect(purchaseButton).toBeInTheDocument();
@@ -246,7 +247,7 @@ describe('PurchaseTest', () => {
 
     await waitFor(
       () => {
-        const purchaseButton = screen.getByRole('button', {
+        const purchaseButton = screen.getByRole('link', {
           name: /purchase test →/i,
         });
         expect(purchaseButton).toBeInTheDocument();
@@ -340,7 +341,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     // Modal should NOT show on initial render
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     // Purchase button should still be present
-    expect(screen.getByRole('button', { name: /purchase test →/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /purchase test →/i })).toBeInTheDocument();
   });
 
   it('shows the warning modal when user clicks Purchase Test button AND active enrolment exists', async () => {
@@ -355,7 +356,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled(), { timeout: 3000 });
 
     // Click the Purchase Test button to trigger the duplicate warning
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test →/i });
     fireEvent.click(purchaseButton);
 
     await waitFor(
@@ -381,7 +382,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled(), { timeout: 3000 });
 
     // Click the Purchase Test button
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test →/i });
     fireEvent.click(purchaseButton);
 
     await waitFor(
@@ -409,7 +410,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled(), { timeout: 3000 });
 
     // Click the Purchase Test button
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test →/i });
     fireEvent.click(purchaseButton);
 
     await waitFor(() => {
@@ -431,7 +432,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     // Even after clicking, modal should not show (test is taken)
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test →/i });
     fireEvent.click(purchaseButton);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
@@ -459,7 +460,11 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     // Even after clicking, modal should not show
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseLinkName =
+      payment?.status === PaymentStatus.PENDING
+        ? /purchase test →/i
+        : /buy another test/i;
+    const purchaseButton = await screen.findByRole('link', { name: purchaseLinkName });
     fireEvent.click(purchaseButton);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
@@ -478,7 +483,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
 
     // Click the Purchase Test button
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test →/i });
     fireEvent.click(purchaseButton);
 
     await waitFor(
@@ -500,6 +505,10 @@ describe('PurchaseTest — duplicate purchase warning', () => {
         <PurchaseTest />
       </MemoryRouter>
     );
+
+    await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
+    const purchaseLink = await screen.findByRole('link', { name: /purchase test →/i });
+    fireEvent.click(purchaseLink);
 
     await waitFor(
       () => {
@@ -526,7 +535,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     // Even after clicking, modal should not show (window expired)
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test →/i });
     fireEvent.click(purchaseButton);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
@@ -546,7 +555,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     // Even after clicking, modal should not show
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /buy another test/i });
     fireEvent.click(purchaseButton);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
@@ -563,7 +572,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
 
     // Click the Purchase Test button to trigger the modal
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test →/i });
     fireEvent.click(purchaseButton);
 
     await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument(), { timeout: 3000 });
@@ -588,7 +597,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
 
     // Click the Purchase Test button to trigger the modal
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test →/i });
     fireEvent.click(purchaseButton);
 
     await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument(), { timeout: 3000 });
@@ -616,7 +625,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
 
     // Page content still renders
     await waitFor(
-      () => expect(screen.getByRole('button', { name: /purchase test →/i })).toBeInTheDocument(),
+      () => expect(screen.getByRole('link', { name: /purchase test →/i })).toBeInTheDocument(),
       { timeout: 3000 }
     );
   });
@@ -643,7 +652,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     // Even after clicking, modal should not show
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test →/i });
     fireEvent.click(purchaseButton);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
@@ -665,7 +674,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     expect(screen.queryByText(/reschedul/i)).not.toBeInTheDocument();
 
     // Button should still be present and navigate to checkout
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test →/i });
     fireEvent.click(purchaseButton);
     expect(mockNavigate).toHaveBeenCalledWith('/checkout', expect.objectContaining({ state: expect.any(Object) }));
   });
@@ -687,7 +696,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
 
     // Click the Purchase Test button to trigger the modal
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test →/i });
     fireEvent.click(purchaseButton);
 
     await waitFor(() => {
@@ -695,10 +704,10 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     });
     expect(screen.getByText(/awaiting testing platform confirmation/i)).toBeInTheDocument();
     expect(
-      screen.getByText(/once your registration is confirmed/i)
+      screen.getByText(/your 21-day test window will open once your registration is confirmed/i)
     ).toBeInTheDocument();
+    expect(screen.queryByText(/from purchase/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/valid until/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/from the date of purchase/i)).not.toBeInTheDocument();
   });
 
   it('keeps purchase eligibility independent of a COMPLETED test lacking backend result data (R6.3)', async () => {
@@ -716,7 +725,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     // Button should still be present and navigate to checkout
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test →/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test →/i });
     fireEvent.click(purchaseButton);
     expect(mockNavigate).toHaveBeenCalledWith('/checkout', expect.objectContaining({ state: expect.any(Object) }));
   });
@@ -735,7 +744,7 @@ describe('PurchaseTest — duplicate purchase warning', () => {
     await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
 
     // Click the Purchase Test button to trigger the modal
-    const purchaseButton = await screen.findByRole('button', { name: /purchase test/i });
+    const purchaseButton = await screen.findByRole('link', { name: /purchase test/i });
     fireEvent.click(purchaseButton);
 
     const dialog = await screen.findByRole('dialog', {
@@ -791,15 +800,18 @@ describe('PurchaseTest — duplicate purchase warning', () => {
       </MemoryRouter>
     );
 
+    await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole('link', { name: /purchase test →/i }));
+
     await waitFor(() => {
       expect(screen.getByRole('dialog')).toBeInTheDocument();
     });
     expect(screen.getByText(/awaiting testing platform confirmation/i)).toBeInTheDocument();
     expect(
-      screen.getByText((_, node) => node?.textContent === 'Your test is valid for 21 days from purchase.')
+      screen.getByText(/your 21-day test window will open once your registration is confirmed/i)
     ).toBeInTheDocument();
     expect(screen.queryByText(/valid until/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/from the date of purchase/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/from purchase/i)).not.toBeInTheDocument();
   });
 
   it('shows the opened 21-day expiry date in the duplicate-purchase modal for paid IN_PROGRESS enrolments with testWindow (MSP-2774)', async () => {
@@ -820,13 +832,20 @@ describe('PurchaseTest — duplicate purchase warning', () => {
       </MemoryRouter>
     );
 
+    await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole('link', { name: /purchase test →/i }));
+
     await waitFor(() => {
       expect(screen.getByRole('dialog')).toBeInTheDocument();
     });
     expect(screen.getByText(/valid until/i)).toBeInTheDocument();
+    const expectedCloseDate = formatDisplayDate(futureClosesOn);
+    expect(expectedCloseDate).toBeTruthy();
     expect(
-      screen.getByText((_, node) => node?.textContent === 'Your test is valid for 21 days from purchase.')
+      screen.getByText(/your 21-day test window is open/i)
     ).toBeInTheDocument();
+    expect(screen.getByText(/valid until/i)).toHaveTextContent(expectedCloseDate ?? '');
+    expect(screen.queryByText(/from purchase/i)).not.toBeInTheDocument();
   });
 
   it('keeps purchase eligibility independent of a COMPLETED test lacking backend result data (R6.3)', async () => {
@@ -855,6 +874,9 @@ describe('PurchaseTest — duplicate purchase warning', () => {
         <PurchaseTest />
       </MemoryRouter>
     );
+
+    await waitFor(() => expect(mocks.mockGetEnrolments).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole('link', { name: /purchase test →/i }));
 
     const dialog = await screen.findByRole('dialog', {
       name: /you already have an active test/i,

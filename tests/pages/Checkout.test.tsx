@@ -165,10 +165,12 @@ describe('Checkout Page', () => {
   });
 
   it('shows loading state while initializing payment', async () => {
+    mocks.mockCreatePaymentSession.mockImplementationOnce(() => new Promise(() => {}));
+
     renderPage();
     
     await waitFor(() => {
-      expect(screen.getByText(/setting up your payment/i)).toBeInTheDocument();
+      expect(screen.getByText(/setting up your test purchase/i)).toBeInTheDocument();
     });
   });
 
@@ -289,6 +291,9 @@ describe('Checkout Page - Recovery Flow', () => {
   });
 
   it('shows payment form when paymentSession is provided in location state', async () => {
+    const { loadStripe } = await import('@stripe/stripe-js');
+    jest.mocked(loadStripe).mockImplementationOnce(() => new Promise(() => {}));
+
     const mockPaymentSession = {
       enrolmentId: 'enrol-123',
       clientSecret: 'pi_secret_test',
@@ -325,7 +330,7 @@ describe('Checkout Page - Recovery Flow', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/setting up your payment/i)).toBeInTheDocument();
+      expect(screen.getByText(/setting up your test purchase/i)).toBeInTheDocument();
     });
   });
 
@@ -392,16 +397,19 @@ describe('Checkout Page - Paid/Success State', () => {
       id: 'enrol-123',
       status: 'IN_PROGRESS',
     });
+  });
 
-      renderPage();
+  it('shows an accessible loading status while initializing payment', async () => {
+    mocks.mockCreatePaymentSession.mockImplementationOnce(() => new Promise(() => {}));
 
-      await waitFor(() => {
-        const initText = screen.getByText(/initializing payment form/i);
-        expect(initText).toBeInTheDocument();
-        const statusRegion = initText.closest('[role="status"]');
-        expect(statusRegion).toHaveAttribute('aria-live', 'polite');
-        expect(statusRegion).toHaveAttribute('aria-busy', 'true');
-      });
+    renderPage();
+
+    await waitFor(() => {
+      const initText = screen.getByText(/setting up your test purchase/i);
+      expect(initText).toBeInTheDocument();
+      const statusRegion = initText.closest('[role="status"]');
+      expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+      expect(statusRegion).toHaveAttribute('aria-busy', 'true');
     });
   });
 

@@ -24,6 +24,7 @@ export default function DuplicatePurchaseWarningModal({
     formatDisplayDate(enrolment.payment?.receivedOn);
   const windowStatus = getTestWindowStatus(enrolment.testWindow, enrolment.status);
   const expiryDate = windowStatus.isOpened ? formatDisplayDate(windowStatus.closeDate) : null;
+  const isWindowNotOpenedYet = !enrolment.testWindow && enrolment.status !== 'CONFIRMED';
 
   return (
     <Modal
@@ -77,11 +78,13 @@ export default function DuplicatePurchaseWarningModal({
               )}
               {expiryDate ? (
                 <>
-                  {' '}that is valid until{' '}
+                  {' '}that {windowStatus.isExpired ? 'expired on' : 'is valid until'}{' '}
                   <strong className="text-ink">{expiryDate}</strong>
                 </>
-              ) : (
+              ) : isWindowNotOpenedYet ? (
                 <> that is awaiting testing platform confirmation</>
+              ) : (
+                <> with expiry unavailable</>
               )}
               .
             </p>
@@ -95,7 +98,16 @@ export default function DuplicatePurchaseWarningModal({
                   →
                 </span>
                 <span>
-                  Your test is valid for <strong className="text-ink">21 days</strong> from purchase.
+                  {expiryDate ? (
+                    `Your 21-day test window ${windowStatus.isExpired ? 'has expired.' : 'is open.'}`
+                  ) : isWindowNotOpenedYet ? (
+                    <>Your 21-day test window will open once your registration is confirmed.</>
+                  ) : (
+                    <>
+                      Expiry unavailable — we could not confirm the expiry date for this test.
+                      Please check your dashboard shortly or contact support.
+                    </>
+                  )}
                 </span>
               </div>
               <div className="flex items-start gap-2.5 text-[13px] text-slate leading-[1.5]">

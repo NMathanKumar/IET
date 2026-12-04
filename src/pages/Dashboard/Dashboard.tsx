@@ -1153,14 +1153,6 @@ export default function Dashboard() {
                           </span>
                         </div>
                       )}
-                      {isPaidAndActive && !isTestWindowOpened && (
-                        <div className="inline-flex items-center gap-2 bg-surface-light border border-border-default px-3 py-2 rounded-full w-fit shrink-0 text-text-secondary">
-                          <AppIcon name="clock" size={16} />
-                          <span className="text-xs font-semibold leading-4 whitespace-nowrap">
-                            21-day window opens on confirmation
-                          </span>
-                        </div>
-                      )}
                       {isTestExpired && windowCloseLabel && (
                         <div className="inline-flex items-center gap-2 bg-surface-error-light px-3 py-2 rounded-full w-fit shrink-0 text-brand-red">
                           <AppIcon name="clock" size={16} />

@@ -1,9 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
-import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { loadStripe } from '@stripe/stripe-js';
 import { EmbeddedCheckoutProvider, EmbeddedCheckout } from '@stripe/react-stripe-js';
 import { Button } from '@components/common/Button';
-import { Card } from '@components/common/Card';
 import PaymentErrorActions from '@components/PaymentErrorActions';
 import { EnrolmentService } from '@services';
 import type { Enrolment, PaymentSession } from '@services/enrolment';
@@ -540,33 +539,34 @@ export default function Checkout() {
           )}
 
           {paymentReady && (
-            <div
-              data-testid="checkout-test-summary"
-              className="mb-6 rounded-[15px] border border-[#F8D98B] bg-white px-8 py-6 shadow-[0_4px_16px_rgba(35,45,63,0.06)]"
-            >
-              <div className="flex items-start justify-between gap-4">
-                <h2 className="m-0 text-[20px] font-black leading-7 text-ink">
-                  {selectedProduct.name}
-                </h2>
-                <p className="m-0 whitespace-nowrap text-[20px] font-black leading-7 text-ink">
-                  {priceLabel}
-                </p>
+            <>
+              <div
+                data-testid="checkout-test-summary"
+                className="mb-6 rounded-[15px] border border-[#F8D98B] bg-white px-8 py-6 shadow-[0_4px_16px_rgba(35,45,63,0.06)]"
+              >
+                <div className="flex items-start justify-between gap-4">
+                  <h2 className="m-0 text-[20px] font-black leading-7 text-ink">
+                    {selectedProduct.name}
+                  </h2>
+                  <p className="m-0 whitespace-nowrap text-[20px] font-black leading-7 text-ink">
+                    {priceLabel}
+                  </p>
+                </div>
               </div>
-              <span className="text-[18px] font-black text-ink">${price} {currency}</span>
-            </div>
-            <div className="text-[13px] text-slate mb-4">
-              ONE TIME TEST · UP TO 80 MINS · Results in 48 hours
-            </div>
-            <div className="border-t border-accent-yellow pt-4">
-              <div className="text-[13px] text-slate flex flex-col gap-2.5">
-                {CHECKOUT_FEATURES.map((f) => (
-                  <div key={f} className="flex items-center gap-2.5">
-                    <span aria-hidden="true" className="text-brand-primary font-black">✓</span>
-                    <span>{f}</span>
-                  </div>
-                ))}
+              <div className="text-[13px] text-slate mb-4">
+                ONE TIME TEST · UP TO 80 MINS · Results in 48 hours
               </div>
-            </div>
+              <div className="border-t border-accent-yellow pt-4">
+                <div className="text-[13px] text-slate flex flex-col gap-2.5">
+                  {CHECKOUT_FEATURES.map((f) => (
+                    <div key={f} className="flex items-center gap-2.5">
+                      <span aria-hidden="true" className="text-brand-primary font-black">✓</span>
+                      <span>{f}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
           )}
 
           {/* Payment Form Section */}

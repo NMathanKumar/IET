@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { getProducts } from '@services/product';
 import { createPaymentSession, getEnrolments, retryFailedPayment } from '@services/enrolment';
@@ -60,6 +60,7 @@ export default function PurchaseTest() {
   const [enrolments, setEnrolments] = useState<Enrolment[]>([]);
   const [existingEnrolment, setExistingEnrolment] = useState<Enrolment | null>(null);
   const [showDuplicateWarning, setShowDuplicateWarning] = useState(false);
+  const [hasClickedPurchaseButton, setHasClickedPurchaseButton] = useState(false);
   const [enrolmentCheckDone, setEnrolmentCheckDone] = useState(false);
   const [ctaSubmitting, setCtaSubmitting] = useState(false);
   const [recoveryCardBusy, setRecoveryCardBusy] = useState(false);
@@ -130,10 +131,6 @@ export default function PurchaseTest() {
         if (paid) {
           setShowDuplicateWarning(true);
         }
-
-        setEnrolments(fetched);
-        const paid = fetched.find(isPaidAndUntaken) ?? null;
-        setExistingEnrolment(paid);
       } catch {
         // Non-blocking — if the check fails (e.g. not yet logged in), proceed normally
       } finally {
@@ -204,39 +201,14 @@ export default function PurchaseTest() {
   const price = ausFee?.basePrice ?? 89;
   const currency = ausFee?.currency ?? 'AUD';
 
-  const handleAlreadyPaidRecovery = async (
-    enrolmentId: string,
-    fallbackError?: PaymentUiError
-  ): Promise<boolean> => {
-    if (sessionStorage.getItem(PENDING_ENROLMENT_KEY) === enrolmentId) {
-      sessionStorage.removeItem(PENDING_ENROLMENT_KEY);
+  const handlePurchaseClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault();
+    if (existingEnrolment) {
+      setHasClickedPurchaseButton(true);
+      setShowDuplicateWarning(true);
+      return;
     }
-
-    try {
-      const refreshed = (await getEnrolments()) ?? [];
-      if (!isMountedRef.current) {
-        return false;
-      }
-
-      setEnrolments(refreshed);
-      setExistingEnrolment(refreshed.find(isPaidAndUntaken) ?? null);
-
-      const refreshedEnrolment = refreshed.find((e) => e.id === enrolmentId) ?? null;
-      if (refreshedEnrolment && isPaymentCompleted(refreshedEnrolment)) {
-        setCtaError(null);
-        setPaidRecoveryEnrolment(refreshedEnrolment);
-        return true;
-      }
-    } catch {
-      if (!isMountedRef.current) {
-        return false;
-      }
-    }
-
-    if (fallbackError) {
-      setCtaError(fallbackError);
-    }
-    return false;
+    navigate('/checkout', { state: { product: displayProduct } });
   };
 
   const handleAlreadyPaidRecovery = async (
@@ -370,7 +342,7 @@ export default function PurchaseTest() {
   return (
     <>
       {/* Duplicate purchase warning modal - only show when user clicked purchase button */}
-      {existingEnrolment && hasClickedPurchaseButtonRef.current && (
+      {existingEnrolment && hasClickedPurchaseButton && (
         <DuplicatePurchaseWarningModal
           isOpen={showDuplicateWarning}
           enrolment={existingEnrolment}
