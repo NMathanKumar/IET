@@ -39,12 +39,12 @@ const HIGHLIGHT_DURATION_MS = 2500;
 
 const getTestCardId = (enrolmentId: string) => `test-card-${enrolmentId}`;
 
-/** Day and month only in UTC, e.g. "27 Nov", for dates inside a sentence. */
+/** Day and month only in the user's local timezone, e.g. "27 Nov", for dates inside a sentence. */
 function formatDayMonth(value: Date | string | null | undefined): string | null {
   if (!value) return null;
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
 interface DashboardStepAction {

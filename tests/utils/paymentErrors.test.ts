@@ -382,11 +382,11 @@ describe('paymentErrors', () => {
           new Date('2026-11-02T10:00:00.000Z')
         )
       ).toEqual({
-        closeDate: new Date(closesOn),
-        daysLeft: 20,
-        isOpened: true,
+        closeDate: null,
+        daysLeft: 0,
+        isOpened: false,
         isExpired: false,
-        hasInvalidOrMissingExpiry: false,
+        hasInvalidOrMissingExpiry: true,
       });
     });
 
@@ -516,16 +516,38 @@ describe('paymentErrors', () => {
       expect(formatRemainingDaysLabel(-5)).toBe('0 days left');
     });
 
-    it('formats valid display dates in UTC consistently across timezones and rejects invalid ones safely', () => {
+    it('formats valid display dates in the user local timezone without forcing UTC and rejects invalid ones safely', () => {
+      const toLocaleSpy = jest.spyOn(Date.prototype, 'toLocaleDateString');
+      const lateUtc = '2026-12-24T23:59:59.999Z';
+      const expectedLocalLate = new Date(lateUtc).toLocaleDateString('en-GB', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
+      toLocaleSpy.mockClear();
+
       expect(formatDisplayDate('2026-11-01T10:00:00.000Z')).toMatch(/1 Nov 2026/i);
-      expect(formatDisplayDate('2026-12-24T00:00:00.000Z')).toBe('24 Dec 2026');
-      expect(formatDisplayDate('2026-12-24T23:59:59.999Z')).toBe('24 Dec 2026');
+      expect(formatDisplayDate('2026-12-24T06:00:00.000Z')).toBe(
+        new Date('2026-12-24T06:00:00.000Z').toLocaleDateString('en-GB', {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        })
+      );
+      expect(formatDisplayDate(lateUtc)).toBe(expectedLocalLate);
+      expect(toLocaleSpy).toHaveBeenCalledWith('en-GB', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
+      toLocaleSpy.mockRestore();
+
       expect(formatDisplayDate(new Date('invalid'))).toBeNull();
       expect(formatDisplayDate('not-a-date')).toBeNull();
       expect(formatDisplayDate(null)).toBeNull();
     });
 
-    it('keeps deadline formatting and remaining days consistent across late-UTC timezone boundaries', () => {
+    it('uses authoritative closesOn across late-UTC boundaries and flags missing closesOn without inventing a date', () => {
       const opensAtLateUtc = '2026-12-03T23:30:00.000Z';
       const closesAtLateUtc = '2026-12-24T23:30:00.000Z';
 
@@ -535,16 +557,27 @@ describe('paymentErrors', () => {
         new Date('2026-12-03T23:30:00.000Z')
       );
       expect(explicitStatus.daysLeft).toBe(21);
-      expect(formatDisplayDate(explicitStatus.closeDate)).toBe('24 Dec 2026');
+      expect(explicitStatus.closeDate).toEqual(new Date(closesAtLateUtc));
+      expect(formatDisplayDate(explicitStatus.closeDate)).toBe(
+        new Date(closesAtLateUtc).toLocaleDateString('en-GB', {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        })
+      );
 
-      const derivedStatus = getTestWindowStatus(
+      const missingClosesOnStatus = getTestWindowStatus(
         { opensOn: opensAtLateUtc, closesOn: undefined as unknown as string },
         EnrolmentStatus.IN_PROGRESS,
         new Date('2026-12-24T23:29:59.999Z')
       );
-      expect(derivedStatus.daysLeft).toBe(1);
-      expect(derivedStatus.isExpired).toBe(false);
-      expect(formatDisplayDate(derivedStatus.closeDate)).toBe('24 Dec 2026');
+      expect(missingClosesOnStatus).toEqual({
+        closeDate: null,
+        daysLeft: 0,
+        isOpened: false,
+        isExpired: false,
+        hasInvalidOrMissingExpiry: true,
+      });
     });
   });
 

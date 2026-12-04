@@ -26,7 +26,7 @@ function parseValidDate(isoDateTime?: string | null): Date | null {
 }
 
 /**
- * Format a valid Date or ISO date-time string for display in UTC (e.g. "24 Dec 2026").
+ * Format a valid Date or ISO date-time string for display in the user's local timezone (e.g. "24 Dec 2026").
  * Returns null if the input is missing or invalid so callers never render "Invalid Date".
  */
 export function formatDisplayDate(value: Date | string | null | undefined): string | null {
@@ -49,7 +49,6 @@ export function formatDisplayDate(value: Date | string | null | undefined): stri
     day: 'numeric',
     month: 'short',
     year: 'numeric',
-    timeZone: 'UTC',
   });
 }
 
@@ -91,9 +90,8 @@ export interface TestWindowStatus {
  * the 24-hour ceiling rule.
  * When `testWindow` is omitted on a non-CONFIRMED enrolment (`isOpened: false`), never
  * invents a start or close date from payment/enrolment timestamps.
- * Flags missing windows on CONFIRMED enrolments or malformed window timestamps cleanly.
- * 
- * If closesOn is not provided but opensOn is, calculates closesOn as opensOn + 21 days.
+ * Requires the authoritative backend `closesOn` timestamp whenever `testWindow` is present,
+ * and flags missing windows on CONFIRMED enrolments or malformed window timestamps cleanly.
  */
 export function getTestWindowStatus(
   testWindow: Pick<NonNullable<Enrolment['testWindow']>, 'opensOn' | 'closesOn'> | null | undefined,
@@ -114,8 +112,7 @@ export function getTestWindowStatus(
   const closeDate = resolveTestWindowCloseDate(testWindow.closesOn);
   const opensOnValid = opensOnDate !== null || testWindow.opensOn === undefined;
 
-  // If closesOn is explicitly provided but invalid, flag as invalid expiry (don't recover it from opensOn)
-  if (testWindow.closesOn !== undefined && testWindow.closesOn !== null && !closeDate) {
+  if (!closeDate || !opensOnValid) {
     return {
       closeDate: null,
       daysLeft: 0,
@@ -125,23 +122,10 @@ export function getTestWindowStatus(
     };
   }
 
-  // If closesOn is not available but opensOn is, calculate it as opensOn + 21 days
-  const effectiveCloseDate = closeDate || (opensOnDate && testWindow.closesOn === undefined ? new Date(opensOnDate.getTime() + 21 * DAY_MS) : null);
-
-  if (!effectiveCloseDate || !opensOnValid) {
-    return {
-      closeDate: null,
-      daysLeft: 0,
-      isOpened: false,
-      isExpired: false,
-      hasInvalidOrMissingExpiry: true,
-    };
-  }
-
-  const remainingMs = effectiveCloseDate.getTime() - now.getTime();
+  const remainingMs = closeDate.getTime() - now.getTime();
   if (remainingMs <= 0) {
     return {
-      closeDate: effectiveCloseDate,
+      closeDate,
       daysLeft: 0,
       isOpened: true,
       isExpired: true,
@@ -150,7 +134,7 @@ export function getTestWindowStatus(
   }
 
   return {
-    closeDate: effectiveCloseDate,
+    closeDate,
     daysLeft: Math.ceil(remainingMs / DAY_MS),
     isOpened: true,
     isExpired: false,

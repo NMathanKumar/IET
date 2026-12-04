@@ -708,22 +708,48 @@ describe('Dashboard — 21-day test window expiry', () => {
     expect(await screen.findByText(/take it by 22 nov 2026 · 20 days left/i)).toBeInTheDocument();
   });
 
-  it('formats derived opensOn + 21d deadline consistently across UTC boundaries on Dashboard', async () => {
-    jest.setSystemTime(new Date('2026-12-03T23:30:00.000Z'));
-    mocks.mockGetEnrolments.mockResolvedValue([
+  it('formats authoritative testWindow deadline in the user local timezone and does not invent one when closesOn is omitted', async () => {
+    const opensAtLateUtc = '2026-12-03T23:30:00.000Z';
+    const closesAtLateUtc = '2026-12-24T23:30:00.000Z';
+    const expectedLocalDeadline = new Date(closesAtLateUtc).toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+
+    jest.setSystemTime(new Date(opensAtLateUtc));
+    mocks.mockGetEnrolments.mockResolvedValueOnce([
       makePaidEnrolment({
         status: 'IN_PROGRESS',
-        enrolmentDateTime: '2026-12-03T23:30:00.000Z',
+        enrolmentDateTime: opensAtLateUtc,
         testWindow: {
-          opensOn: '2026-12-03T23:30:00.000Z',
+          opensOn: opensAtLateUtc,
+          closesOn: closesAtLateUtc,
+        },
+      }),
+    ]);
+
+    const authoritativeRender = renderPage();
+    expect(
+      await screen.findByText(new RegExp(`take it by ${expectedLocalDeadline} · 21 days left`, 'i'))
+    ).toBeInTheDocument();
+    authoritativeRender.unmount();
+
+    mocks.mockGetEnrolments.mockResolvedValueOnce([
+      makePaidEnrolment({
+        status: 'IN_PROGRESS',
+        enrolmentDateTime: opensAtLateUtc,
+        testWindow: {
+          opensOn: opensAtLateUtc,
           closesOn: undefined as unknown as string,
         },
       }),
     ]);
 
     renderPage();
-
-    expect(await screen.findByText(/take it by 24 dec 2026 · 21 days left/i)).toBeInTheDocument();
+    expect(await screen.findByText(/expiry unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByText(/take it by/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/days left/i)).not.toBeInTheDocument();
   });
 });
 

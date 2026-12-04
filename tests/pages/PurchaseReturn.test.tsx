@@ -157,6 +157,8 @@ describe('PurchaseReturn Page', () => {
     });
 
     it('displays the authoritative backend testWindow.closesOn deadline once opened', async () => {
+      jest.useFakeTimers({ advanceTimers: true });
+      jest.setSystemTime(new Date('2026-11-01T10:00:00.000Z'));
       jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
         {
           id: 'enrol-123',
@@ -191,6 +193,8 @@ describe('PurchaseReturn Page', () => {
     });
 
     it('displays the 21-day deadline immediately when paid IN_PROGRESS enrolment returns testWindow (MSP-2774)', async () => {
+      jest.useFakeTimers({ advanceTimers: true });
+      jest.setSystemTime(new Date('2026-11-01T10:00:00.000Z'));
       jest.mocked(EnrolmentService.getEnrolments).mockResolvedValue([
         {
           id: 'enrol-123',

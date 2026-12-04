@@ -99,6 +99,8 @@ describe('PurchaseReturn payment status handling (MSP-332)', () => {
   });
 
   it('COMPLETED payment with amount = 0 (100% Promotion Code discount) confirms purchase without requiring positive payment', async () => {
+    jest.useFakeTimers({ advanceTimers: true });
+    jest.setSystemTime(new Date('2026-11-01T10:00:00.000Z'));
     sessionStorage.setItem(PENDING_ENROLMENT_KEY, 'enrol-zero');
     mockSearchParams = new URLSearchParams('?session_id=cs_promo_zero');
     mockGetEnrolments.mockResolvedValue([
@@ -433,5 +435,32 @@ describe('PurchaseReturn payment status handling (MSP-332)', () => {
     expect(mockCreatePaymentSession).not.toHaveBeenCalled();
     expect(mockCreateEnrolment).not.toHaveBeenCalled();
     retryRun.unmount();
+  });
+
+  it('does not show remaining-validity copy when testWindow is already expired', async () => {
+    const pastOpensOn = '2024-01-01T10:00:00.000Z';
+    const pastClosesOn = '2024-01-22T10:00:00.000Z';
+    const expectedExpiredDate = new Date(pastClosesOn).toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+
+    mockGetEnrolments.mockResolvedValue([
+      {
+        ...makeEnrolment('COMPLETED', 'CONFIRMED'),
+        testWindow: {
+          opensOn: pastOpensOn,
+          closesOn: pastClosesOn,
+        },
+      },
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(/payment confirmed/i)).toBeInTheDocument();
+    expect(screen.getByText(/your 21-day test window expired on/i)).toBeInTheDocument();
+    expect(screen.getByText(expectedExpiredDate)).toBeInTheDocument();
+    expect(screen.queryByText(/take it any time before/i)).not.toBeInTheDocument();
   });
 });
