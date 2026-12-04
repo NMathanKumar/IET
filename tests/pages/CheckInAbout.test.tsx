@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { COUNTRIES, COUNTRY_CODES } from '@constants/countries';
 import { LANGUAGES, LANGUAGE_CODES } from '@constants/languages';
 import CheckInAbout from '@pages/CheckInAbout/CheckInAbout';
+import { ApiError } from '@services/apiClient';
 
 jest.mock('@hooks/useAuth', () => ({
   useAuth: () => ({ user: null, isLoading: false }),
@@ -17,6 +18,7 @@ jest.mock('@layouts/AppShell', () => ({
 // It is only read lazily (inside functions), because jest.mock calls are hoisted above this const.
 const mocks = {
   navigate: jest.fn(),
+  getEnrolments: jest.fn(),
   updateCheckInDetails: jest.fn(),
   getCheckInEnrolment: jest.fn((): string | null => 'enrolment-1'),
 };
@@ -31,6 +33,7 @@ jest.mock('react-router-dom', () => {
 
 jest.mock('@services', () => ({
   EnrolmentService: {
+    getEnrolments: (...args: unknown[]) => mocks.getEnrolments(...args),
     updateCheckInDetails: (...args: unknown[]) => mocks.updateCheckInDetails(...args),
   },
 }));
@@ -39,7 +42,10 @@ jest.mock('@utils/checkIn', () => ({
   getCheckInEnrolment: () => mocks.getCheckInEnrolment(),
 }));
 
-function fillForm() {
+async function fillForm() {
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: /continue to identity check/i })).toBeEnabled()
+  );
   selectCombobox('Country of residence', 'Australia', /^Australia$/);
   selectLanguage('Hindi');
   selectCombobox('Years of education in English', '3–5', /3–5 years/);
@@ -70,6 +76,7 @@ describe('CheckInAbout', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mocks.getCheckInEnrolment.mockReturnValue('enrolment-1');
+    mocks.getEnrolments.mockResolvedValue([]);
     mocks.updateCheckInDetails.mockResolvedValue({});
   });
 
@@ -95,6 +102,38 @@ describe('CheckInAbout', () => {
     expect(screen.getByLabelText(/years of education in english/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/country where you plan to use your results/i)).toBeInTheDocument();
     expect(screen.getAllByRole('combobox')).toHaveLength(4);
+  });
+
+  it('restores saved answers from the active enrolment', async () => {
+    mocks.getEnrolments.mockResolvedValue([
+      {
+        id: 'enrolment-1',
+        checkInDetails: {
+          countryOfResidence: 'AUS',
+          firstLanguage: 'hi',
+          yearsOfEnglishEducation: 3,
+          resultCountry: 'GBR',
+        },
+      },
+    ]);
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByRole('combobox', { name: /country of residence/i })).toHaveValue(
+        'Australia'
+      );
+      expect(screen.getByRole('combobox', { name: /first language/i })).toHaveValue(
+        'Hindi - (हिन्दी)'
+      );
+      expect(screen.getByRole('combobox', { name: /years of education in english/i })).toHaveValue(
+        '3–5 years'
+      );
+      expect(
+        screen.getByRole('combobox', { name: /country where you plan to use your results/i })
+      ).toHaveValue('United Kingdom');
+    });
+    expect(mocks.getEnrolments).toHaveBeenCalledTimes(1);
   });
 
   it('renders the complete country list in alphabetical order', () => {
@@ -182,6 +221,14 @@ describe('CheckInAbout', () => {
     expect(Object.keys(LANGUAGE_CODES)).toEqual(LANGUAGES);
   });
 
+  it('only offers languages whose codes match the API ISO 639 pattern', () => {
+    const codes = Object.values(LANGUAGE_CODES);
+    expect(codes.filter((code) => !/^[a-z]{2,3}$/.test(code))).toEqual([]);
+    expect(new Set(codes).size).toBe(codes.length);
+    expect(LANGUAGES).not.toContain('English (Canada)');
+    expect(LANGUAGE_CODES['English']).toBe('en');
+  });
+
   it('filters languages as the user types', () => {
     renderPage();
     const languageInput = screen.getByRole('combobox', { name: /first language/i });
@@ -260,7 +307,7 @@ describe('CheckInAbout', () => {
 
   it('saves the answers as API codes and navigates to identity check', async () => {
     renderPage();
-    fillForm();
+    await fillForm();
     fireEvent.click(screen.getByRole('button', { name: /continue to identity check/i }));
 
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/check-in/identity'));
@@ -272,31 +319,61 @@ describe('CheckInAbout', () => {
     });
   });
 
-  it('shows an error and stays on the page when saving fails', async () => {
+  it('shows a generic error and stays on the page when saving fails', async () => {
     mocks.updateCheckInDetails.mockRejectedValue(new Error('Request failed'));
     renderPage();
-    fillForm();
+    await fillForm();
     fireEvent.click(screen.getByRole('button', { name: /continue to identity check/i }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/request failed/i);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('We could not save your answers. Please try again.');
+    expect(alert).not.toHaveTextContent(/request failed/i);
     expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('shows friendly copy instead of raw validation messages', async () => {
+    mocks.updateCheckInDetails.mockRejectedValue(
+      new ApiError(
+        400,
+        'Bad Request',
+        'firstLanguage: Invalid string: must match pattern /^[a-z]{2,3}$/'
+      )
+    );
+    renderPage();
+    await fillForm();
+    fireEvent.click(screen.getByRole('button', { name: /continue to identity check/i }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/some of your answers couldn't be saved/i);
+    expect(alert).not.toHaveTextContent(/pattern/i);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('shows a connection message when the network request fails', async () => {
+    mocks.updateCheckInDetails.mockRejectedValue(
+      new ApiError(0, 'Network Error', 'Network request failed. Please check your connection.')
+    );
+    renderPage();
+    await fillForm();
+    fireEvent.click(screen.getByRole('button', { name: /continue to identity check/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't reach our servers/i);
   });
 
   it('does not call the API when check-in was not started from the dashboard', async () => {
     mocks.getCheckInEnrolment.mockReturnValue(null);
     renderPage();
-    fillForm();
+    await fillForm();
     fireEvent.click(screen.getByRole('button', { name: /continue to identity check/i }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/start check-in from your dashboard/i);
     expect(mocks.updateCheckInDetails).not.toHaveBeenCalled();
   });
 
-  it('does not submit empty form', () => {
+  it('does not submit empty form', async () => {
     renderPage();
     const submitBtn = screen.getByRole('button', { name: /continue to identity check/i });
     expect(submitBtn).toBeInTheDocument();
-    // Button should be enabled even with empty fields since no required validation on submit
-    expect(submitBtn).not.toHaveAttribute('disabled');
+    await waitFor(() => expect(submitBtn).toBeEnabled());
   });
 });
