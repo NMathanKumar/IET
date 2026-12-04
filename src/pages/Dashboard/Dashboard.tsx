@@ -14,6 +14,7 @@ import {
   PENDING_ENROLMENT_KEY,
   buildSupportMailtoHref,
   formatDisplayDate,
+  formatDisplayTime,
   formatRemainingDaysLabel,
   getPaymentErrorGuidance,
   getTestWindowStatus,
@@ -480,7 +481,7 @@ export default function Dashboard() {
     !!warningEnrolment &&
     !!warningWindow?.isOpened &&
     !!warningWindow.closeDate &&
-    warningWindow.daysLeft > 0 &&
+    !warningWindow.isExpired &&
     warningWindow.daysLeft <= EXPIRY_WARNING_DAYS;
   const nextActiveEnrolment = activeEnrolments[1];
   const nextActiveWindow = nextActiveEnrolment
@@ -812,9 +813,11 @@ export default function Dashboard() {
                   <p className="m-0 flex-1 min-w-0">
                     <strong>
                       {warningPurchaseDayMonth
-                        ? `Your test from ${warningPurchaseDayMonth} expires in `
-                        : 'Your test expires in '}
-                      {warningWindow.daysLeft === 1 ? '1 day' : `${warningWindow.daysLeft} days`}.
+                        ? `Your test from ${warningPurchaseDayMonth} expires `
+                        : 'Your test expires '}
+                      {warningWindow.daysLeft === 0
+                        ? 'today.'
+                        : `in ${warningWindow.daysLeft === 1 ? '1 day' : `${warningWindow.daysLeft} days`}.`}
                     </strong>{' '}
                     Take it by {formatDisplayDate(warningWindow.closeDate)} or it can&apos;t be used.
                     {otherTestCloseLabel &&
@@ -971,6 +974,7 @@ export default function Dashboard() {
                   formatDisplayDate(enrolment.enrolmentDateTime) ??
                   formatDisplayDate(enrolment.payment?.receivedOn);
                 const windowCloseLabel = formatDisplayDate(windowCloseDate);
+                const windowCloseTimeLabel = formatDisplayTime(windowCloseDate);
                 const lastAttemptDate = resolveLastAttemptDate(
                   enrolment.payment,
                   enrolment.enrolmentDateTime
@@ -1037,8 +1041,9 @@ export default function Dashboard() {
                               {isTestWindowOpened && windowCloseLabel ? (
                                 <>
                                   Take it by{' '}
-                                  <strong className="font-bold text-text-primary">{windowCloseLabel}</strong>{' '}
-                                  · {formatRemainingDaysLabel(daysLeft)}
+                                  <strong className="font-bold text-text-primary">{windowCloseLabel}</strong>
+                                  {windowCloseTimeLabel ? ` (${windowCloseTimeLabel})` : ''} ·{' '}
+                                  {formatRemainingDaysLabel(daysLeft)}
                                 </>
                               ) : (
                                 '21-day window opens on confirmation'
@@ -1133,6 +1138,11 @@ export default function Dashboard() {
                           <span className="text-xs font-semibold leading-4 whitespace-nowrap">
                             Take it by {windowCloseLabel} · {formatRemainingDaysLabel(daysLeft)}
                           </span>
+                          {windowCloseTimeLabel && (
+                            <span className="text-xs font-normal text-text-secondary leading-4 whitespace-nowrap">
+                              ({windowCloseTimeLabel})
+                            </span>
+                          )}
                         </div>
                       )}
                       {isPaidAndActive && !isTestWindowOpened && (

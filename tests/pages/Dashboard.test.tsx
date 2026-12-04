@@ -496,18 +496,24 @@ describe('Dashboard — 21-day test window expiry', () => {
     expect(await screen.findByText(new RegExp(`take it by 22 nov 2026 · ${expectedText}`, 'i'))).toBeInTheDocument();
   });
 
-  it('uses singular "1 day left" when approaching expiry and plural "2 days left" before that', async () => {
-    jest.setSystemTime(new Date('2026-11-20T22:00:00.000Z')); // 36h left -> 2 days
+  it('uses singular "1 day left" when approaching expiry, plural "2 days left" before that, and "0 days left" / "expires today" on expiry day', async () => {
+    jest.setSystemTime(new Date('2026-11-20T10:00:00.000Z')); // 2 calendar days before 22 Nov
     mocks.mockGetEnrolments.mockResolvedValue([makePaidEnrolment()]);
 
     const firstRender = renderPage();
     expect(await screen.findByText(/take it by 22 nov 2026 · 2 days left/i)).toBeInTheDocument();
     firstRender.unmount();
 
-    jest.setSystemTime(new Date('2026-11-21T22:00:00.000Z')); // 12h left -> 1 day
-    renderPage();
+    jest.setSystemTime(new Date('2026-11-21T10:00:00.000Z')); // 1 calendar day before 22 Nov
+    const secondRender = renderPage();
     expect(await screen.findByText(/take it by 22 nov 2026 · 1 day left/i)).toBeInTheDocument();
     expect(screen.queryByText(/1 days left/i)).not.toBeInTheDocument();
+    secondRender.unmount();
+
+    jest.setSystemTime(new Date('2026-11-22T09:00:00.000Z')); // Same calendar day, 1h before 10:00Z expiry
+    renderPage();
+    expect(await screen.findByText(/take it by 22 nov 2026 · 0 days left/i)).toBeInTheDocument();
+    expect(screen.getByText('Your test from 1 Nov expires today.')).toBeInTheDocument();
   });
 
   it('marks test expired exactly at the deadline and removes test actions', async () => {
@@ -983,6 +989,97 @@ describe('Dashboard — multiple active tests', () => {
     expect(
       firstPurchased.compareDocumentPosition(secondPurchased) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
+  });
+
+  it('orders two same-day-expiring enrolments earliest-expiry-first, renders distinct local expiry times, and shows the same calendar-day countdown on both', async () => {
+    const olderClosesOn = new Date(2026, 11, 24, 14, 0, 4, 846).toISOString();
+    const latestClosesOn = new Date(2026, 11, 24, 22, 6, 59, 877).toISOString();
+    const expectedOlderDate = new Date(olderClosesOn).toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+    const expectedOlderTime = new Date(olderClosesOn).toLocaleTimeString('en-GB', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+    const expectedLatestDate = new Date(latestClosesOn).toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+    const expectedLatestTime = new Date(latestClosesOn).toLocaleTimeString('en-GB', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+
+    const olderEnrolment = makeActiveEnrolment(
+      'enrol-older',
+      new Date(2026, 11, 3, 13, 59, 19, 275).toISOString(),
+      olderClosesOn,
+      {
+        testWindow: {
+          opensOn: new Date(2026, 11, 3, 14, 0, 4, 846).toISOString(),
+          closesOn: olderClosesOn,
+        },
+        payment: {
+          provider: 'STRIPE',
+          status: 'COMPLETED',
+          amount: 89,
+          currency: 'AUD',
+          receivedOn: new Date(2026, 11, 3, 14, 0, 4, 846).toISOString(),
+        },
+      }
+    );
+    const latestEnrolment = makeActiveEnrolment(
+      'enrol-latest',
+      new Date(2026, 11, 3, 22, 6, 17, 460).toISOString(),
+      latestClosesOn,
+      {
+        testWindow: {
+          opensOn: new Date(2026, 11, 3, 22, 6, 59, 877).toISOString(),
+          closesOn: latestClosesOn,
+        },
+        payment: {
+          provider: 'STRIPE',
+          status: 'COMPLETED',
+          amount: 89,
+          currency: 'AUD',
+          receivedOn: new Date(2026, 11, 3, 22, 6, 59, 877).toISOString(),
+        },
+      }
+    );
+
+    // On 4 Dec at 14:21 local time, both tests expire on 24 Dec (20 calendar days left) despite 8h+ difference in expiry time
+    jest.setSystemTime(new Date(2026, 11, 4, 14, 21, 0));
+    mocks.mockGetEnrolments.mockResolvedValue([latestEnrolment, olderEnrolment]);
+
+    renderPage();
+
+    const nextUp = await screen.findByText(/next up · expires first/i);
+    const compactBadge = screen.getByText(/after your first test/i);
+    expect(
+      nextUp.compareDocumentPosition(compactBadge) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    expect(
+      screen.getByText(new RegExp(`take it by ${expectedOlderDate} · 20 days left`, 'i'))
+    ).toBeInTheDocument();
+    expect(screen.getByText(`(${expectedOlderTime})`)).toBeInTheDocument();
+
+    expect(
+      screen.getByText(
+        (_, node) =>
+          node?.tagName === 'P' &&
+          Boolean(
+            node.textContent?.includes(
+              `Take it by ${expectedLatestDate} (${expectedLatestTime}) · 20 days left`
+            )
+          )
+      )
+    ).toBeInTheDocument();
   });
 });
 

@@ -5,6 +5,7 @@ import {
   DUPLICATE_ACCOUNT_CODE,
   findExistingUnpaidEnrolmentForProduct,
   formatDisplayDate,
+  formatDisplayTime,
   formatLocalDateDDMMYYYY,
   formatPurchaseLimitMessage,
   formatRemainingDaysLabel,
@@ -428,7 +429,21 @@ describe('paymentErrors', () => {
       ).toBe(11);
     });
 
-    it('treats 1ms before deadline as 1 day left and exact deadline / past dates as expired with 0 days left (never negative)', () => {
+    it('treats same-day active window as 0 days left and exact deadline / past dates as expired with 0 days left (never negative)', () => {
+      expect(
+        getTestWindowStatus(
+          { opensOn, closesOn },
+          EnrolmentStatus.CONFIRMED,
+          new Date('2026-11-21T10:00:00.000Z')
+        )
+      ).toEqual({
+        closeDate: new Date(closesOn),
+        daysLeft: 1,
+        isOpened: true,
+        isExpired: false,
+        hasInvalidOrMissingExpiry: false,
+      });
+
       expect(
         getTestWindowStatus(
           { opensOn, closesOn },
@@ -437,7 +452,7 @@ describe('paymentErrors', () => {
         )
       ).toEqual({
         closeDate: new Date(closesOn),
-        daysLeft: 1,
+        daysLeft: 0,
         isOpened: true,
         isExpired: false,
         hasInvalidOrMissingExpiry: false,
@@ -466,6 +481,47 @@ describe('paymentErrors', () => {
         isExpired: true,
         hasInvalidOrMissingExpiry: false,
       });
+    });
+
+    it('gives two tests with the same local calendar expiry date the same daysLeft regardless of expiry time while preserving exact expiry timestamps', () => {
+      const currentLocal = new Date(2026, 11, 4, 14, 21, 0);
+      const testAOpen = new Date(2026, 11, 3, 14, 0, 0).toISOString();
+      const testAClose = new Date(2026, 11, 24, 14, 0, 0).toISOString();
+      const testBOpen = new Date(2026, 11, 3, 22, 6, 0).toISOString();
+      const testBClose = new Date(2026, 11, 24, 22, 6, 0).toISOString();
+
+      const statusA = getTestWindowStatus(
+        { opensOn: testAOpen, closesOn: testAClose },
+        EnrolmentStatus.IN_PROGRESS,
+        currentLocal
+      );
+      const statusB = getTestWindowStatus(
+        { opensOn: testBOpen, closesOn: testBClose },
+        EnrolmentStatus.IN_PROGRESS,
+        currentLocal
+      );
+
+      expect(statusA.daysLeft).toBe(20);
+      expect(statusB.daysLeft).toBe(20);
+      expect(statusA.isExpired).toBe(false);
+      expect(statusB.isExpired).toBe(false);
+
+      // At Test A's exact expiry timestamp on 24 Dec, Test A expires while Test B remains active today (0 days left)
+      const atTestAExpiry = new Date(2026, 11, 24, 14, 0, 0);
+      expect(
+        getTestWindowStatus(
+          { opensOn: testAOpen, closesOn: testAClose },
+          EnrolmentStatus.IN_PROGRESS,
+          atTestAExpiry
+        )
+      ).toMatchObject({ isExpired: true, daysLeft: 0 });
+      expect(
+        getTestWindowStatus(
+          { opensOn: testBOpen, closesOn: testBClose },
+          EnrolmentStatus.IN_PROGRESS,
+          atTestAExpiry
+        )
+      ).toMatchObject({ isExpired: false, daysLeft: 0 });
     });
 
     it('flags invalid testWindow timestamps or CONFIRMED missing testWindow without inventing a date', () => {
@@ -545,6 +601,21 @@ describe('paymentErrors', () => {
       expect(formatDisplayDate(new Date('invalid'))).toBeNull();
       expect(formatDisplayDate('not-a-date')).toBeNull();
       expect(formatDisplayDate(null)).toBeNull();
+    });
+
+    it('formats valid display times in the user local timezone and rejects invalid ones safely', () => {
+      const sampleIso = '2026-12-24T08:30:04.846Z';
+      const expectedLocalTime = new Date(sampleIso).toLocaleTimeString('en-GB', {
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      });
+
+      expect(formatDisplayTime(sampleIso)).toBe(expectedLocalTime);
+      expect(formatDisplayTime(new Date(sampleIso))).toBe(expectedLocalTime);
+      expect(formatDisplayTime(new Date('invalid'))).toBeNull();
+      expect(formatDisplayTime('not-a-date')).toBeNull();
+      expect(formatDisplayTime(null)).toBeNull();
     });
 
     it('uses authoritative closesOn across late-UTC boundaries and flags missing closesOn without inventing a date', () => {

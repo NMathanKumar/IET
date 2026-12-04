@@ -227,6 +227,12 @@ describe('PurchaseReturn Page', () => {
 
       expect(await screen.findByText(/take it any time before/i)).toBeInTheDocument();
       expect(screen.getByText('22 Nov 2026')).toBeInTheDocument();
+      const expectedLocalTime = new Date('2026-11-22T10:00:00.000Z').toLocaleTimeString('en-GB', {
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      });
+      expect(screen.getByText(new RegExp(`\\(${expectedLocalTime}\\)`, 'i'))).toBeInTheDocument();
       expect(
         screen.queryByText(/your 21-day test window will open once your test registration is confirmed/i)
       ).not.toBeInTheDocument();

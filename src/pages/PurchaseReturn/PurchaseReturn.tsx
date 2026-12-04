@@ -10,6 +10,7 @@ import { PENDING_ENROLMENT_KEY } from '../Checkout/Checkout';
 import { startCheckIn } from '@utils/checkIn';
 import {
   formatDisplayDate,
+  formatDisplayTime,
   getPaymentErrorGuidance,
   getTestWindowStatus,
   isPaymentCompleted,
@@ -341,7 +342,11 @@ export default function PurchaseReturn() {
     const formattedCloseDate = windowStatus.isOpened
       ? formatDisplayDate(windowStatus.closeDate)
       : null;
+    const formattedCloseTime = windowStatus.isOpened
+      ? formatDisplayTime(windowStatus.closeDate)
+      : null;
     const closesOnLabel = !windowStatus.isExpired ? formattedCloseDate : null;
+    const closesOnTimeLabel = !windowStatus.isExpired ? formattedCloseTime : null;
     const expiredOnLabel = windowStatus.isExpired ? formattedCloseDate : null;
     const isWindowNotOpenedYet = !enrolment.testWindow && enrolment.status !== 'CONFIRMED';
     const hasInvalidOrMissingExpiry = windowStatus.hasInvalidOrMissingExpiry;
@@ -400,7 +405,8 @@ export default function PurchaseReturn() {
             <p className="text-sm text-slate mb-4">
               {closesOnLabel ? (
                 <>
-                  Take it any time before <strong className="text-ink">{closesOnLabel}</strong>.{' '}
+                  Take it any time before <strong className="text-ink">{closesOnLabel}</strong>
+                  {closesOnTimeLabel ? ` (${closesOnTimeLabel})` : ''}.{' '}
                 </>
               ) : expiredOnLabel ? (
                 <>

@@ -25,22 +25,23 @@ function parseValidDate(isoDateTime?: string | null): Date | null {
   return Number.isNaN(parsedMs) ? null : new Date(parsedMs);
 }
 
+function toValidDate(value: Date | string | null | undefined): Date | null {
+  if (!value) {
+    return null;
+  }
+  return value instanceof Date
+    ? Number.isNaN(value.getTime())
+      ? null
+      : value
+    : parseValidDate(value);
+}
+
 /**
  * Format a valid Date or ISO date-time string for display in the user's local timezone (e.g. "24 Dec 2026").
  * Returns null if the input is missing or invalid so callers never render "Invalid Date".
  */
 export function formatDisplayDate(value: Date | string | null | undefined): string | null {
-  if (!value) {
-    return null;
-  }
-
-  const date =
-    value instanceof Date
-      ? Number.isNaN(value.getTime())
-        ? null
-        : value
-      : parseValidDate(value);
-
+  const date = toValidDate(value);
   if (!date) {
     return null;
   }
@@ -49,6 +50,23 @@ export function formatDisplayDate(value: Date | string | null | undefined): stri
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+  });
+}
+
+/**
+ * Format a valid Date or ISO date-time string's local time (e.g. "2:00 pm") in the user's timezone.
+ * Returns null if the input is missing or invalid.
+ */
+export function formatDisplayTime(value: Date | string | null | undefined): string | null {
+  const date = toValidDate(value);
+  if (!date) {
+    return null;
+  }
+
+  return date.toLocaleTimeString('en-GB', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
   });
 }
 
@@ -85,9 +103,13 @@ export interface TestWindowStatus {
   hasInvalidOrMissingExpiry: boolean;
 }
 
+function startOfLocalCalendarDayUtcMs(date: Date): number {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
 /**
  * Evaluate the backend-opened test validity window (`enrolment.testWindow`) using
- * the 24-hour ceiling rule.
+ * exact timestamp expiry (`now >= closesOn`) and local calendar-day difference for `daysLeft`.
  * When `testWindow` is omitted on a non-CONFIRMED enrolment (`isOpened: false`), never
  * invents a start or close date from payment/enrolment timestamps.
  * Requires the authoritative backend `closesOn` timestamp whenever `testWindow` is present,
@@ -133,9 +155,13 @@ export function getTestWindowStatus(
     };
   }
 
+  const calendarDaysLeft = Math.round(
+    (startOfLocalCalendarDayUtcMs(closeDate) - startOfLocalCalendarDayUtcMs(now)) / DAY_MS
+  );
+
   return {
     closeDate,
-    daysLeft: Math.ceil(remainingMs / DAY_MS),
+    daysLeft: Math.max(0, calendarDaysLeft),
     isOpened: true,
     isExpired: false,
     hasInvalidOrMissingExpiry: false,
