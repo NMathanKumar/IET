@@ -1,0 +1,316 @@
+================================================================================
+              JEST TEST EXECUTION FRAMEWORK - START HERE
+================================================================================
+
+PROJECT: IDP English Test - Test Taker Portal (iet-ui-testtaker)
+GOAL: Run Jest tests and capture ALL output to test-results.txt
+STATUS: ✓ Complete and ready to use
+
+================================================================================
+                            QUICKEST EXECUTION
+================================================================================
+
+OPTION A: Double-Click Method (Easiest for Windows)
+─────────────────────────────────────────────────
+1. Open File Explorer
+2. Navigate to: c:\Users\mathankumar.n\Downloads\HST_IDP
+3. Find file: RUN_TESTS_HERE.cmd
+4. Double-click it
+5. Wait for completion (1-5 minutes)
+6. Output saved to: test-results.txt
+
+
+OPTION B: Command Prompt Method
+─────────────────────────────────
+1. Open Command Prompt
+2. Run these commands:
+   cd c:\Users\mathankumar.n\Downloads\HST_IDP
+   RUN_TESTS_HERE.cmd
+3. Wait for completion
+4. Output saved to: test-results.txt
+
+
+OPTION C: Alternative Methods
+──────────────────────────────
+Choose any of these if the above don't work:
+
+A. PowerShell:
+   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+   .\direct-test-run.ps1
+
+B. Python:
+   python run_tests.py
+
+C. Node.js:
+   node run-tests.js
+
+D. Bash:
+   bash execute-tests.sh
+
+================================================================================
+                         WHAT GETS CAPTURED
+================================================================================
+
+The test-results.txt file will include:
+
+✓ Total test suites (passed and failed count)
+✓ Total tests (passed, failed, skipped count)
+✓ Exact names of all failing test suites
+✓ For each failure: exact test names, error messages, stack traces
+✓ Execution time and additional metrics
+
+EXAMPLE OUTPUT:
+───────────────
+Test Suites: 15 passed, 3 failed, 18 total
+Tests:       127 passed, 8 failed, 2 skipped, 137 total
+
+FAIL  tests/pages/Checkout/Checkout.test.tsx
+  ● Checkout › renders payment form correctly
+    Error: Expected element not found
+    at Document.getByTestId (src/components/PaymentForm.tsx:45)
+    at ...
+
+PASS  tests/pages/Dashboard/Dashboard.test.tsx
+PASS  tests/services/auth.test.ts
+
+================================================================================
+                        WHAT TO DO NEXT
+================================================================================
+
+STEP 1: Run Tests (5 minutes)
+─────────────────
+1. Choose one method from "QUICKEST EXECUTION" above
+2. Execute the command or double-click the file
+3. Wait for completion (console will show test results)
+4. Exit code will be 0 (success) or non-zero (some tests failed)
+
+STEP 2: Review Results (5 minutes)
+──────────────────────────
+1. Open: test-results.txt (same directory)
+2. Find the line: "Test Suites: X passed, Y failed, Z total"
+3. Find the line: "Tests: X passed, Y failed, Z total"
+4. Look for lines starting with "FAIL" (these are failing suites)
+
+STEP 3: Document Failures (10 minutes)
+─────────────────────────────
+1. For each failure, note:
+   - Suite file path (from "FAIL tests/...")
+   - Test name (from "● ...")
+   - Error message (from "Error: ...")
+   - File location (from stack trace)
+
+2. Use template: TEST_RESULTS_TEMPLATE.md (provided)
+
+STEP 4: Analyze & Fix (varies)
+──────────────────────────
+1. Review failed test names
+2. Open source files from stack traces
+3. Fix issues
+4. Re-run tests to verify
+
+================================================================================
+                        TROUBLESHOOTING
+================================================================================
+
+PROBLEM: "npm: command not found"
+SOLUTION: Install Node.js from https://nodejs.org/
+          After install, restart Command Prompt and try again
+
+PROBLEM: "RUN_TESTS_HERE.cmd" opens in editor instead of running
+SOLUTION: Right-click → Open with → Command Prompt
+          Or run directly from Command Prompt: RUN_TESTS_HERE.cmd
+
+PROBLEM: "Cannot find module" errors
+SOLUTION: cd c:\Users\mathankumar.n\Downloads\HST_IDP
+          npm ci
+          RUN_TESTS_HERE.cmd
+
+PROBLEM: "test-results.txt" not created
+SOLUTION: Check folder write permissions
+          Try running directly: npm run test:run > test-results.txt 2>&1
+
+PROBLEM: Tests time out
+SOLUTION: Run individual test file:
+          npx jest tests/path/to/file.test.tsx
+          Or increase timeout in jest.config.cjs
+
+================================================================================
+                       DOCUMENTATION FILES
+================================================================================
+
+1. TEST_FRAMEWORK_INDEX.md
+   Purpose: Quick index and reference guide
+   When to use: Navigation and quick lookup
+
+2. TEST_EXECUTION_INSTRUCTIONS.md
+   Purpose: Detailed step-by-step guide
+   When to use: First time setup or troubleshooting
+
+3. TEST_RESULTS_TEMPLATE.md
+   Purpose: Template for recording and analyzing test results
+   When to use: After tests complete, for systematic analysis
+
+4. JEST_TEST_EXECUTION_SUMMARY.md
+   Purpose: Complete overview and reference
+   When to use: Deep dive or understanding framework details
+
+5. This file (00_START_HERE.txt)
+   Purpose: Quick reference and navigation
+   When to use: When you need immediate guidance
+
+================================================================================
+                         QUICK REFERENCE
+================================================================================
+
+Working Directory:
+  c:\Users\mathankumar.n\Downloads\HST_IDP
+
+Test Command:
+  npm run test:run
+
+Output File:
+  test-results.txt (created in working directory)
+
+Expected Duration:
+  1-5 minutes depending on test count
+
+Expected Results:
+  - Console output showing test progress
+  - test-results.txt file with complete results
+  - Exit code 0 (all passed) or non-zero (some failed)
+
+Key Files Created:
+  ✓ RUN_TESTS_HERE.cmd (main execution file)
+  ✓ 4 alternative execution scripts (py, js, ps1, sh)
+  ✓ 5 documentation files (guides and templates)
+  ✓ test-results.txt (created after running)
+
+Prerequisites:
+  ✓ Node.js v18+ (verify: node --version)
+  ✓ npm v8+ (verify: npm --version)
+  ✓ Project directory accessible
+  ✓ Write permissions in project directory
+
+================================================================================
+                         EXECUTION CHECKLIST
+================================================================================
+
+Before running:
+  [ ] Node.js installed (node --version works)
+  [ ] npm installed (npm --version works)
+  [ ] Can see jest.config.cjs in project root
+  [ ] Can see tests/ folder with test files
+  [ ] Choose execution method from above
+
+During execution:
+  [ ] Command/script starts and shows output
+  [ ] Test files are discovered and run
+  [ ] Progress appears in console (dots, Ps, Fs)
+  [ ] Summary line appears (Test Suites: ...)
+
+After execution:
+  [ ] Exit code displayed (0 = success, non-zero = failures)
+  [ ] test-results.txt created in project directory
+  [ ] Can open and read test results
+  [ ] Can identify failed suites and tests
+
+Analysis:
+  [ ] Record all failures with exact names
+  [ ] Capture error messages and stack traces
+  [ ] Note file locations from stack traces
+  [ ] Use TEST_RESULTS_TEMPLATE.md for detailed analysis
+
+================================================================================
+                        YOUR NEXT ACTION
+================================================================================
+
+RIGHT NOW:
+──────────
+1. Navigate to: c:\Users\mathankumar.n\Downloads\HST_IDP
+2. Find file: RUN_TESTS_HERE.cmd
+3. Double-click it OR run from Command Prompt
+4. Watch the console output
+5. Wait for completion
+
+AFTER TESTS COMPLETE:
+─────────────────────
+1. Open: test-results.txt
+2. Find: "Test Suites:" summary line
+3. Find: "Tests:" summary line
+4. Find: All "FAIL" lines (failed suites)
+5. Find: All "●" lines under FAIL (failed tests)
+6. Record: Error messages and stack traces
+
+THEN:
+─────
+1. Use TEST_RESULTS_TEMPLATE.md to document findings
+2. Plan fixes starting with critical issues
+3. Re-run tests after fixes to verify
+
+================================================================================
+                       PROJECT INFORMATION
+================================================================================
+
+Project Name:        IDP English Test - Test Taker Portal
+Repository:          iet-ui-testtaker
+Language:            TypeScript 5.4
+Framework:           React 18.2
+Build Tool:          Vite 6.4
+Test Framework:      Jest 29.7
+Testing Library:     React Testing Library 14.1
+Environment:         jsdom (browser-like DOM in Node.js)
+
+Test Location:       tests/ (mirrors src/)
+Test Pattern:        **/*.test.ts, **/*.test.tsx
+Test Environment:    jsdom + Node.js (custom)
+Setup File:          tests/setup.ts (pre-configured mocks)
+
+Configuration:
+  - jest.config.cjs (Jest settings)
+  - package.json (npm scripts)
+  - .eslintrc.json (Linting)
+  - tsconfig.json (TypeScript)
+
+CI/CD Pipeline:      .gitlab-ci.yml (runs unit_test job)
+
+================================================================================
+                      SUCCESS INDICATORS
+================================================================================
+
+✓ When tests run successfully:
+  - Console shows "Test Suites: X passed, 0 failed, X total"
+  - Console shows "Tests: X passed, 0 failed, X total"
+  - Exit code is 0
+  - test-results.txt shows all PASS
+
+✓ When some tests fail:
+  - Console shows "Test Suites: X passed, Y failed, Z total"
+  - Console shows failed test count
+  - Exit code is non-zero
+  - test-results.txt shows FAIL entries with error details
+
+✓ Your analysis is complete when:
+  - All test suites are accounted for
+  - All failed tests are named and analyzed
+  - All error messages are recorded
+  - Stack traces are documented
+  - Issues are prioritized
+
+================================================================================
+
+                    Questions? See documentation files!
+
+TEST_FRAMEWORK_INDEX.md ................. Quick reference guide
+TEST_EXECUTION_INSTRUCTIONS.md .......... Detailed step-by-step
+TEST_RESULTS_TEMPLATE.md ............... Analysis template
+JEST_TEST_EXECUTION_SUMMARY.md ......... Complete overview
+
+================================================================================
+
+Ready to start? Double-click RUN_TESTS_HERE.cmd or see methods above!
+
+Status: ✓ All tools created and ready
+Version: 1.0
+Updated: 2024
+
+================================================================================

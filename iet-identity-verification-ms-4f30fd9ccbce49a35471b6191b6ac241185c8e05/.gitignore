@@ -1,0 +1,17 @@
+# package directories
+node_modules
+
+# CDK: synthesized templates and lambda bundles
+cdk.out
+.cdk.staging
+
+# test coverage report of `npm run test:coverage`
+coverage/
+
+.env
+
+# local notes and plans, not for the repo
+docs/
+.idea/
+.vscode/
+.DS_Store

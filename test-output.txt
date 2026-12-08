@@ -1,0 +1,367 @@
+﻿
+> iet-ui-testtaker@0.1.0 test:coverage
+> jest --coverage --testPathPattern=identityVerification --bail
+
+node.exe : FAIL tests/services/identityVerification/identity
+Verification.test.ts (9.216 s)
+At line:1 char:1
++ & "C:\Program Files\nodejs/node.exe" "C:\Program 
+Files\nodejs/node_mo ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (FAIL tests/ser 
+   v...st.ts (9.216 s):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  Identity Verification Service
+    createUploadForms
+      ├ù should create upload forms for an enrolment (4 ms)
+      ├ù should propagate 400 validation errors (75 ms)
+      ├ù should propagate 401 unauthorized errors (57 ms)
+      ├ù should propagate 404 not found errors (1 ms)
+      ├ù should propagate 409 conflict errors (19 ms)
+    submitVerification
+      ├ù should submit verification and return status (15 
+ms)
+      ├ù should handle FAILED status response (2 ms)
+      ├ù should handle PENDING_REVIEW status response (1 ms)
+      ├ù should propagate 502 external service errors (25 
+ms)
+    uploadToS3
+      ΓêÜ should upload file to S3 using FormData (17 ms)
+      ΓêÜ should throw error on S3 upload failure (2 ms)
+      ΓêÜ should throw error on network failure (2 ms)
+      ├ù should reject non-JPEG images (5 ms)
+      ├ù should reject files larger than 10MB (1 ms)
+
+  ΓùÅ Identity Verification Service ΓÇ║ createUploadForms 
+ΓÇ║ should create upload forms for an enrolment
+
+    Neither VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. Set one of them in 
+environment.
+
+    [0m [90m 25 |[39m
+     [90m 26 |[39m   [36mif[39m 
+([33m![39mdedicatedUrl [33m&&[39m 
+[33m![39mfallbackUrl) {
+    [31m[1m>[22m[39m[90m 27 |[39m     [36mthrow[39m 
+[36mnew[39m [33mError[39m(
+     [90m    |[39m           [31m[1m^[22m[39m
+     [90m 28 |[39m       [32m'Neither 
+VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. '[39m [33m+[39m
+     [90m 29 |[39m         [32m'Set one of them in 
+environment.'[39m
+     [90m 30 |[39m     )[33m;[39m[0m
+
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:27:11)
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:48:19)
+      at Object.<anonymous> (tests/services/identityVerifica
+tion/identityVerification.test.ts:52:45)
+
+  ΓùÅ Identity Verification Service ΓÇ║ createUploadForms 
+ΓÇ║ should propagate 400 validation errors
+
+    expect(received).rejects.toThrow(expected)
+
+    Expected substring: "Invalid request"
+    Received message:   "Neither 
+VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. Set one of them in 
+environment."
+
+        [0m [90m 25 |[39m
+         [90m 26 |[39m   [36mif[39m 
+([33m![39mdedicatedUrl [33m&&[39m 
+[33m![39mfallbackUrl) {
+        [31m[1m>[22m[39m[90m 27 |[39m     
+[36mthrow[39m [36mnew[39m [33mError[39m(
+         [90m    |[39m           [31m[1m^[22m[39m
+         [90m 28 |[39m       [32m'Neither 
+VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. '[39m [33m+[39m
+         [90m 29 |[39m         [32m'Set one of them in 
+environment.'[39m
+         [90m 30 |[39m     )[33m;[39m[0m
+
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:27:11)
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:48:19)
+      at Object.<anonymous> (tests/services/identityVerifica
+tion/identityVerification.test.ts:69:37)
+      at Object.toThrow 
+(node_modules/expect/build/index.js:218:22)
+      at Object.toThrow (tests/services/identityVerification
+/identityVerification.test.ts:69:60)
+
+  ΓùÅ Identity Verification Service ΓÇ║ createUploadForms 
+ΓÇ║ should propagate 401 unauthorized errors
+
+    expect(received).rejects.toThrow(expected)
+
+    Expected substring: "Unauthorized"
+    Received message:   "Neither 
+VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. Set one of them in 
+environment."
+
+        [0m [90m 25 |[39m
+         [90m 26 |[39m   [36mif[39m 
+([33m![39mdedicatedUrl [33m&&[39m 
+[33m![39mfallbackUrl) {
+        [31m[1m>[22m[39m[90m 27 |[39m     
+[36mthrow[39m [36mnew[39m [33mError[39m(
+         [90m    |[39m           [31m[1m^[22m[39m
+         [90m 28 |[39m       [32m'Neither 
+VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. '[39m [33m+[39m
+         [90m 29 |[39m         [32m'Set one of them in 
+environment.'[39m
+         [90m 30 |[39m     )[33m;[39m[0m
+
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:27:11)
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:48:19)
+      at Object.<anonymous> (tests/services/identityVerifica
+tion/identityVerification.test.ts:78:37)
+      at Object.toThrow 
+(node_modules/expect/build/index.js:218:22)
+      at Object.toThrow (tests/services/identityVerification
+/identityVerification.test.ts:78:60)
+
+  ΓùÅ Identity Verification Service ΓÇ║ createUploadForms 
+ΓÇ║ should propagate 404 not found errors
+
+    ReferenceError: apiRequest is not defined
+
+    [0m [90m 80 |[39m
+     [90m 81 |[39m     it([32m'should propagate 404 not 
+found errors'[39m[33m,[39m [36masync[39m () 
+[33m=>[39m {
+    [31m[1m>[22m[39m[90m 82 |[39m       (apiRequest 
+[36mas[39m any)[33m.[39mmockRejectedValue({
+     [90m    |[39m        [31m[1m^[22m[39m
+     [90m 83 |[39m         status[33m:[39m 
+[35m404[39m[33m,[39m
+     [90m 84 |[39m         message[33m:[39m 
+[32m'Enrolment not found'[39m[33m,[39m
+     [90m 85 |[39m       })[33m;[39m[0m
+
+      at Object.apiRequest (tests/services/identityVerificat
+ion/identityVerification.test.ts:82:8)
+
+  ΓùÅ Identity Verification Service ΓÇ║ createUploadForms 
+ΓÇ║ should propagate 409 conflict errors
+
+    ReferenceError: apiRequest is not defined
+
+    [0m [90m 89 |[39m
+     [90m 90 |[39m     it([32m'should propagate 409 
+conflict errors'[39m[33m,[39m [36masync[39m () 
+[33m=>[39m {
+    [31m[1m>[22m[39m[90m 91 |[39m       (apiRequest 
+[36mas[39m any)[33m.[39mmockRejectedValue({
+     [90m    |[39m        [31m[1m^[22m[39m
+     [90m 92 |[39m         status[33m:[39m 
+[35m409[39m[33m,[39m
+     [90m 93 |[39m         message[33m:[39m 
+[32m'Cannot verify identity in current 
+state'[39m[33m,[39m
+     [90m 94 |[39m       })[33m;[39m[0m
+
+      at Object.apiRequest (tests/services/identityVerificat
+ion/identityVerification.test.ts:91:8)
+
+  ΓùÅ Identity Verification Service ΓÇ║ submitVerification 
+ΓÇ║ should submit verification and return status
+
+    Neither VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. Set one of them in 
+environment.
+
+    [0m [90m 25 |[39m
+     [90m 26 |[39m   [36mif[39m 
+([33m![39mdedicatedUrl [33m&&[39m 
+[33m![39mfallbackUrl) {
+    [31m[1m>[22m[39m[90m 27 |[39m     [36mthrow[39m 
+[36mnew[39m [33mError[39m(
+     [90m    |[39m           [31m[1m^[22m[39m
+     [90m 28 |[39m       [32m'Neither 
+VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. '[39m [33m+[39m
+     [90m 29 |[39m         [32m'Set one of them in 
+environment.'[39m
+     [90m 30 |[39m     )[33m;[39m[0m
+
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:27:11)
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:73:19)
+      at Object.<anonymous> (tests/services/identityVerifica
+tion/identityVerification.test.ts:130:46)
+
+  ΓùÅ Identity Verification Service ΓÇ║ submitVerification 
+ΓÇ║ should handle FAILED status response
+
+    Neither VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. Set one of them in 
+environment.
+
+    [0m [90m 25 |[39m
+     [90m 26 |[39m   [36mif[39m 
+([33m![39mdedicatedUrl [33m&&[39m 
+[33m![39mfallbackUrl) {
+    [31m[1m>[22m[39m[90m 27 |[39m     [36mthrow[39m 
+[36mnew[39m [33mError[39m(
+     [90m    |[39m           [31m[1m^[22m[39m
+     [90m 28 |[39m       [32m'Neither 
+VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. '[39m [33m+[39m
+     [90m 29 |[39m         [32m'Set one of them in 
+environment.'[39m
+     [90m 30 |[39m     )[33m;[39m[0m
+
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:27:11)
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:73:19)
+      at Object.<anonymous> (tests/services/identityVerifica
+tion/identityVerification.test.ts:155:46)
+
+  ΓùÅ Identity Verification Service ΓÇ║ submitVerification 
+ΓÇ║ should handle PENDING_REVIEW status response
+
+    Neither VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. Set one of them in 
+environment.
+
+    [0m [90m 25 |[39m
+     [90m 26 |[39m   [36mif[39m 
+([33m![39mdedicatedUrl [33m&&[39m 
+[33m![39mfallbackUrl) {
+    [31m[1m>[22m[39m[90m 27 |[39m     [36mthrow[39m 
+[36mnew[39m [33mError[39m(
+     [90m    |[39m           [31m[1m^[22m[39m
+     [90m 28 |[39m       [32m'Neither 
+VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. '[39m [33m+[39m
+     [90m 29 |[39m         [32m'Set one of them in 
+environment.'[39m
+     [90m 30 |[39m     )[33m;[39m[0m
+
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:27:11)
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:73:19)
+      at Object.<anonymous> (tests/services/identityVerifica
+tion/identityVerification.test.ts:173:46)
+
+  ΓùÅ Identity Verification Service ΓÇ║ submitVerification 
+ΓÇ║ should propagate 502 external service errors
+
+    expect(received).rejects.toThrow(expected)
+
+    Expected substring: "External verification service 
+unavailable"
+    Received message:   "Neither 
+VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. Set one of them in 
+environment."
+
+        [0m [90m 25 |[39m
+         [90m 26 |[39m   [36mif[39m 
+([33m![39mdedicatedUrl [33m&&[39m 
+[33m![39mfallbackUrl) {
+        [31m[1m>[22m[39m[90m 27 |[39m     
+[36mthrow[39m [36mnew[39m [33mError[39m(
+         [90m    |[39m           [31m[1m^[22m[39m
+         [90m 28 |[39m       [32m'Neither 
+VITE_IDENTITY_VERIFICATION_API_BASE_URL nor 
+VITE_API_BASE_URL is configured. '[39m [33m+[39m
+         [90m 29 |[39m         [32m'Set one of them in 
+environment.'[39m
+         [90m 30 |[39m     )[33m;[39m[0m
+
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:27:11)
+      at getIdentityVerificationApiBaseUrl (src/services/ide
+ntityVerification/identityVerification.ts:73:19)
+      at Object.<anonymous> (tests/services/identityVerifica
+tion/identityVerification.test.ts:183:38)
+      at Object.toThrow 
+(node_modules/expect/build/index.js:218:22)
+      at Object.toThrow (tests/services/identityVerification
+/identityVerification.test.ts:183:75)
+
+  ΓùÅ Identity Verification Service ΓÇ║ uploadToS3 ΓÇ║ 
+should reject non-JPEG images
+
+    expect(received).rejects.toThrow()
+
+    Received promise resolved instead of rejected
+    Resolved to value: undefined
+
+    [0m [90m 256 |[39m       global[33m.[39mfetch 
+[33m=[39m fetchMock[33m;[39m
+     [90m 257 |[39m
+    [31m[1m>[22m[39m[90m 258 |[39m       
+[36mawait[39m expect(uploadToS3(presignedUrl[33m,[39m 
+fields[33m,[39m 
+file))[33m.[39mrejects[33m.[39mtoThrow(
+     [90m     |[39m             [31m[1m^[22m[39m
+     [90m 259 |[39m         [32m'File size exceeds 10 MB 
+limit.'[39m
+     [90m 260 |[39m       )[33m;[39m
+     [90m 261 |[39m     })[33m;[39m[0m
+
+      at expect (node_modules/expect/build/index.js:113:15)
+      at Object.expect (tests/services/identityVerification/
+identityVerification.test.ts:258:13)
+
+  ΓùÅ Identity Verification Service ΓÇ║ uploadToS3 ΓÇ║ 
+should reject files larger than 10MB
+
+    expect(received).rejects.toThrow()
+
+    Received promise resolved instead of rejected
+    Resolved to value: undefined
+
+    [0m [90m 268 |[39m       [33mObject[39m[33m.[39md
+efineProperty(largeFile[33m,[39m 
+[32m'size'[39m[33m,[39m { value[33m:[39m [35m11[39m 
+[33m*[39m [35m1024[39m [33m*[39m [35m1024[39m 
+})[33m;[39m
+     [90m 269 |[39m
+    [31m[1m>[22m[39m[90m 270 |[39m       
+[36mawait[39m expect(uploadToS3(presignedUrl[33m,[39m 
+fields[33m,[39m 
+largeFile))[33m.[39mrejects[33m.[39mtoThrow(
+     [90m     |[39m             [31m[1m^[22m[39m
+     [90m 271 |[39m         [32m'File size exceeds 10 MB 
+limit.'[39m
+     [90m 272 |[39m       )[33m;[39m
+     [90m 273 |[39m     })[33m;[39m[0m
+
+      at expect (node_modules/expect/build/index.js:113:15)
+      at Object.expect (tests/services/identityVerification/
+identityVerification.test.ts:270:13)
+
+-------------------------------|---------|----------|---------|---------|------------------------------------------------------------------------------------------------------------------------
+File                           | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s                                                                                                      
+-------------------------------|---------|----------|---------|---------|------------------------------------------------------------------------------------------------------------------------
+All files                      |   51.28 |    66.66 |      20 |   51.28 |                                                                                                                        
+ services                      |   35.01 |      100 |       0 |   35.01 |                                                                                                                        
+  apiClient.ts                 |   35.01 |      100 |       0 |   35.01 | 41-67,75-76,83-84,91-92,99-106,111-125,130-132,137-156,162-269,275-281,288-302,308-309,315-316,322-323,329-330,336-337 
+ services/identityVerification |   93.12 |    66.66 |     100 |   93.12 |                                                                                                                        
+  identityVerification.ts      |   93.12 |    66.66 |     100 |   93.12 | 32,55-57,85-87,129-130                                                                                                 
+-------------------------------|---------|----------|---------|---------|------------------------------------------------------------------------------------------------------------------------
+Test Suites: 1 failed, 1 total
+Tests:       11 failed, 3 passed, 14 total
+Snapshots:   0 total
+Time:        22.914 s
+Ran all test suites matching /identityVerification/i.

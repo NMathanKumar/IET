@@ -1,0 +1,303 @@
+asyncapi: 3.0.0
+info:
+  title: IET Identity Verification Events
+  version: 1.0.0
+  description: >
+    Domain events of iet-identity-verification-ms on the shared EventBridge bus. Every new row of the
+    verifications table is captured by a DynamoDB Stream, turned by an EventBridge Pipe into a
+    `{ metadata, payload }` envelope and published to the bus. The service also reads `EnrolmentChanged`.
+
+    Ported from envoy-identity-verification-ms. The rules that this format does not say, and the differences
+    from the prototype, are in contracts/README.md.
+
+servers:
+  sharedBus:
+    host: events.ap-southeast-1.amazonaws.com
+    protocol: aws-eventbridge
+    description: The integration bus of IET, owned by iet-shared-service.
+    x-eventbridge-bus-arn: >-
+      arn:aws:events:ap-southeast-1:{account}:event-bus/iet-integration-bus-{env}
+    x-eventbridge-source: iet-identity-verification-ms
+
+channels:
+  IdentityVerificationChanged:
+    address: IdentityVerificationChanged
+    description: >
+      Sent for every created verification. The EventBridge detail-type is `IdentityVerificationChanged`, the
+      source is `iet-identity-verification-ms`.
+    servers:
+      - $ref: '#/servers/sharedBus'
+    messages:
+      IdentityVerificationChanged:
+        $ref: '#/components/messages/IdentityVerificationChanged'
+
+  EnrolmentChanged:
+    address: EnrolmentChanged
+    description: From iet-enrolment-ms, for every created and every changed enrolment.
+    servers:
+      - $ref: '#/servers/sharedBus'
+    messages:
+      EnrolmentChanged:
+        $ref: '#/components/messages/EnrolmentChanged'
+
+operations:
+  publishIdentityVerificationChanged:
+    action: send
+    channel:
+      $ref: '#/channels/IdentityVerificationChanged'
+    summary: Publish an IdentityVerificationChanged event.
+    description: >
+      Produced by the verifications DynamoDB Stream -> EventBridge Pipe. batchSize 1, startingPosition LATEST.
+
+  receiveEnrolmentChanged:
+    action: receive
+    channel:
+      $ref: '#/channels/EnrolmentChanged'
+    summary: Remember who owns the enrolment.
+    description: >
+      Saves the test taker of a paid enrolment: `sub`, the name and the date of birth. The API uses them to check
+      that the enrolment belongs to the caller and to compare the document with the profile.
+
+components:
+  messages:
+    IdentityVerificationChanged:
+      name: IdentityVerificationChanged
+      title: Identity Verification Changed
+      summary: An identity verification was created.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/IdentityVerificationChangedEvent'
+      examples:
+        - name: matched
+          summary: The document is good, the portrait matches its photo, and it is the document of the test taker.
+          payload:
+            metadata:
+              eventId: 7118db4c2fd7ae21d3d14fa392d5a0d9
+              eventType: IdentityVerificationChanged
+              changeType: INSERT
+              source: iet-identity-verification-ms
+              region: ap-southeast-1
+              resourceType: identityVerification
+              resourceId: 7f3c2a10-9b6e-4d21-8a44-0c91e2b7d655
+              sequenceNumber: '400000000000000000000000001'
+              eventDateTime: 1790551481
+            payload:
+              id: 7f3c2a10-9b6e-4d21-8a44-0c91e2b7d655
+              enrolmentId: e09011c8-ba71-4eb7-be29-1e8f25fd3809
+              userProfileId: 5b0c8f3e-2d47-4a61-9c1e-7f2a6d9b4e10
+              status: VERIFIED
+              reasonCode: ''
+              documentStatus: PROCESSED
+              faceMatchStatus: MATCHED
+              faceMatchSimilarity: 99
+              portrait:
+                s3Bucket: iet-identity-verification-ms-verification-images-dev
+                s3Key: portraits/e09011c8-ba71-4eb7-be29-1e8f25fd3809/7f3c2a10-9b6e-4d21-8a44-0c91e2b7d655.jpg
+              createdAt: '2026-09-28T01:10:00.000Z'
+              updatedAt: '2026-09-28T01:10:00.000Z'
+
+    EnrolmentChanged:
+      name: EnrolmentChanged
+      title: Enrolment Changed
+      summary: An enrolment was created or modified.
+      description: >
+        The whole format is in contracts/proposed/asyncAPI.yaml of iet-enrolment-ms. This service reads only the
+        fields below and ignores the rest.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/EnrolmentChangedEvent'
+
+  schemas:
+    IdentityVerificationChangedEvent:
+      type: object
+      required:
+        - metadata
+        - payload
+      properties:
+        metadata:
+          $ref: '#/components/schemas/EventMetadata'
+        payload:
+          $ref: '#/components/schemas/IdentityVerificationPayload'
+
+    # The same metadata as in every event that a pipe makes from a table stream
+    EventMetadata:
+      type: object
+      required:
+        - eventId
+        - eventType
+        - changeType
+        - source
+        - region
+        - resourceType
+        - resourceId
+        - sequenceNumber
+        - eventDateTime
+      properties:
+        eventId:
+          type: string
+          description: DynamoDB stream record eventID. An event that is sent again has the same one.
+        eventType:
+          type: string
+          description: Equals the EventBridge detail-type.
+          enum:
+            - IdentityVerificationChanged
+        changeType:
+          type: string
+          description: DynamoDB stream eventName. A verification is never changed, so it is always INSERT.
+          enum:
+            - INSERT
+        source:
+          type: string
+          description: Equals the EventBridge source.
+          enum:
+            - iet-identity-verification-ms
+        region:
+          type: string
+          example: ap-southeast-1
+        resourceType:
+          type: string
+          enum:
+            - identityVerification
+        resourceId:
+          type: string
+          format: uuid
+          description: The id of the verification.
+        sequenceNumber:
+          type: string
+          description: DynamoDB stream SequenceNumber.
+        eventDateTime:
+          type: integer
+          format: int64
+          description: The time of the change in EPOCH SECONDS, a JSON number.
+          example: 1790551481
+
+    IdentityVerificationPayload:
+      type: object
+      description: The verification, without personal data. The portrait is in S3, the event has only the pointer.
+      required:
+        - id
+        - enrolmentId
+        - userProfileId
+        - status
+        - reasonCode
+        - documentStatus
+        - faceMatchStatus
+        - faceMatchSimilarity
+        - portrait
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The id of the verification.
+        enrolmentId:
+          type: string
+          format: uuid
+          description: The enrolment this verification is for.
+        userProfileId:
+          type: string
+          format: uuid
+          description: The user profile of the test taker, `userProfile.id` of the enrolment.
+        status:
+          type: string
+          description: >
+            The result of the attempt. FAILED: it did not pass and a new one is possible. PENDING_REVIEW: a person
+            decides, and no new attempt is possible.
+          enum:
+            - VERIFIED
+            - FAILED
+            - PENDING_REVIEW
+        reasonCode:
+          type: string
+          description: Why the attempt did not pass. An empty string with VERIFIED.
+          enum:
+            - ''
+            - DOCUMENT_NOT_GENUINE
+            - DOCUMENT_EXPIRED
+            - FACE_NOT_MATCHED
+            - CHECK_NOT_DONE
+            - NAME_MISMATCH
+            - DATE_OF_BIRTH_MISMATCH
+        documentStatus:
+          type: string
+          enum:
+            - PROCESSED
+        faceMatchStatus:
+          type: string
+          description: >
+            MATCHED when the portrait and the photo on the document are the same person. Only the faces: the
+            result of the attempt is `status`.
+          enum:
+            - MATCHED
+            - NOT_MATCHED
+        faceMatchSimilarity:
+          type: number
+          description: How alike the portrait and the photo on the document are, 0..100. 0 when they were not compared.
+          example: 99
+        portrait:
+          $ref: '#/components/schemas/PortraitPointer'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+          description: The same as `createdAt`.
+
+    PortraitPointer:
+      type: object
+      description: Where the submitted live portrait is in S3. The object expires after 90 days.
+      required:
+        - s3Bucket
+        - s3Key
+      properties:
+        s3Bucket:
+          type: string
+        s3Key:
+          type: string
+
+    EnrolmentChangedEvent:
+      type: object
+      required:
+        - payload
+      properties:
+        payload:
+          type: object
+          required:
+            - id
+            - userProfile
+          properties:
+            id:
+              type: string
+              format: uuid
+              description: The id of the enrolment.
+            userProfile:
+              type: object
+              required:
+                - id
+                - sub
+                - givenName
+                - familyName
+                - dateOfBirth
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                  description: The id of the user profile.
+                sub:
+                  type: string
+                  description: The `sub` of the test taker in the consumer user pool.
+                givenName:
+                  type: string
+                familyName:
+                  type: string
+                dateOfBirth:
+                  type: string
+                  format: date
+            payment:
+              type: object
+              description: Only an enrolment with the status COMPLETED here is saved.
+              properties:
+                status:
+                  type: string

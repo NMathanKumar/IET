@@ -4,11 +4,86 @@ import AppIcon from '@components/AppIcon';
 import { Button } from '@components/common/Button';
 import { Modal } from '@components/common/Modal';
 import { completeCheckIn, getCheckInEnrolment } from '@utils/checkIn';
+import { ApiError } from '@services/apiClient';
+import {
+  createUploadForms,
+  submitVerification,
+  uploadToS3,
+} from '@services/identityVerification/identityVerification';
+import {
+  IdentityVerificationStatus,
+  type VerificationStatus,
+} from '@services/enrolment/types/identityVerification.types';
 
 type CaptureTarget = 'document' | 'portrait';
 
-const CAMERA_UNAVAILABLE =
-  'We could not open your camera. Allow camera access in your browser, or upload a file instead.';
+// Camera error types
+enum CameraErrorType {
+  NOT_SUPPORTED = 'not_supported',
+  PERMISSION_DENIED = 'permission_denied',
+  DEVICE_NOT_FOUND = 'device_not_found',
+  UNKNOWN = 'unknown',
+}
+
+const CAMERA_ERRORS = {
+  [CameraErrorType.NOT_SUPPORTED]:
+    'Your browser does not support camera access. Please use a modern browser or upload a file.',
+  [CameraErrorType.PERMISSION_DENIED]:
+    'Camera permission denied. Please allow camera access in your browser settings and try again.',
+  [CameraErrorType.DEVICE_NOT_FOUND]:
+    'No camera found on your device. Please check your device settings or upload a file.',
+  [CameraErrorType.UNKNOWN]: 'Could not open your camera. Please try again or upload a file instead.',
+};
+
+const MAX_CAMERA_RETRIES = 3;
+
+// Upload limits
+const MAX_FILE_SIZE_MB = 10;
+const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
+const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/jpg'];
+
+const FILE_TOO_LARGE = `File size exceeds ${MAX_FILE_SIZE_MB} MB limit.`;
+const INVALID_IMAGE_FORMAT = 'Only JPEG images are accepted.';
+
+function validateImageFile(file: File): string | null {
+  if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) {
+    return INVALID_IMAGE_FORMAT;
+  }
+  if (file.size > MAX_FILE_SIZE_BYTES) {
+    return FILE_TOO_LARGE;
+  }
+  return null;
+}
+
+/**
+ * Classify camera error based on error type and properties
+ */
+function classifyCameraError(error: any): CameraErrorType {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return CameraErrorType.NOT_SUPPORTED;
+  }
+
+  const errorName = error?.name || '';
+  const errorMessage = error?.message || '';
+
+  if (
+    errorName === 'NotAllowedError' ||
+    errorMessage.includes('Permission denied') ||
+    errorMessage.includes('permission')
+  ) {
+    return CameraErrorType.PERMISSION_DENIED;
+  }
+
+  if (
+    errorName === 'NotFoundError' ||
+    errorMessage.includes('Requested device not found') ||
+    errorMessage.includes('no camera')
+  ) {
+    return CameraErrorType.DEVICE_NOT_FOUND;
+  }
+
+  return CameraErrorType.UNKNOWN;
+}
 
 function UploadField({
   id,
@@ -19,6 +94,7 @@ function UploadField({
   file,
   onTakePhoto,
   onFileChange,
+  onError,
 }: {
   id: string;
   icon: 'identification' | 'user';
@@ -28,7 +104,18 @@ function UploadField({
   file: File | null;
   onTakePhoto: () => void;
   onFileChange: (file: File | null) => void;
+  onError?: (error: string) => void;
 }) {
+  const guidanceItems =
+    id === 'identityDocument'
+      ? [
+          'Centre your document in the frame',
+          'Ensure all four corners are visible',
+          'Avoid glare and reflections',
+          'Hold the document steady',
+        ]
+      : ['Centre your face in the frame', 'Look directly at the camera', 'Good lighting preferred', 'No glasses or face coverings'];
+
   return (
     <div
       className={`flex flex-col min-h-80 p-4 rounded-lg border shadow-card ${
@@ -54,7 +141,18 @@ function UploadField({
         {file ? (
           <p className="max-w-full mb-2.5 text-sm font-semibold text-ink truncate">✓ {file.name}</p>
         ) : (
-          <p className="mb-2.5 text-xs text-slate">No photo yet</p>
+          <>
+            <p className="mb-3 text-xs text-slate font-semibold">Photo guidance:</p>
+            <ul className="mb-3 text-xs text-slate text-left">
+              {guidanceItems.map((item, idx) => (
+                <li key={idx} className="mb-1 flex gap-1.5">
+                  <span className="flex-shrink-0">•</span>
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="mb-2.5 text-xs text-slate">No photo yet</p>
+          </>
         )}
         <div className="flex items-center gap-2 w-36 mb-2.5" aria-hidden="true">
           <span className="flex-1 h-px bg-border-alt" />
@@ -65,8 +163,18 @@ function UploadField({
           id={id}
           name={id}
           type="file"
-          accept="image/jpeg,image/png"
-          onChange={(event) => onFileChange(event.target.files?.[0] ?? null)}
+          accept="image/jpeg"
+          onChange={(event) => {
+            const selectedFile = event.target.files?.[0] ?? null;
+            if (selectedFile) {
+              const error = validateImageFile(selectedFile);
+              if (error) {
+                onError?.(error);
+                return;
+              }
+              onFileChange(selectedFile);
+            }
+          }}
           className="sr-only peer"
         />
         <label
@@ -88,7 +196,13 @@ export default function CheckInIdentity() {
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraErrorType, setCameraErrorType] = useState<CameraErrorType | null>(null);
+  const [cameraRetryCount, setCameraRetryCount] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [verificationStatus, setVerificationStatus] = useState<VerificationStatus | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
 
   // Open the camera while the capture dialog is open; always release it on close.
   useEffect(() => {
@@ -96,10 +210,13 @@ export default function CheckInIdentity() {
     let active = true;
     let opened: MediaStream | null = null;
     setCameraError(null);
+    setCameraErrorType(null);
     setCameraReady(false);
 
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError(CAMERA_UNAVAILABLE);
+      const errorType = CameraErrorType.NOT_SUPPORTED;
+      setCameraErrorType(errorType);
+      setCameraError(CAMERA_ERRORS[errorType]);
       return;
     }
 
@@ -115,9 +232,14 @@ export default function CheckInIdentity() {
         }
         opened = mediaStream;
         setStream(mediaStream);
+        setCameraRetryCount(0); // Reset retry count on successful stream
       })
-      .catch(() => {
-        if (active) setCameraError(CAMERA_UNAVAILABLE);
+      .catch((error) => {
+        if (active) {
+          const errorType = classifyCameraError(error);
+          setCameraErrorType(errorType);
+          setCameraError(CAMERA_ERRORS[errorType]);
+        }
       });
 
     return () => {
@@ -130,6 +252,17 @@ export default function CheckInIdentity() {
   useEffect(() => {
     if (videoRef.current) videoRef.current.srcObject = stream;
   }, [stream]);
+
+  const handleCameraRetry = () => {
+    if (cameraRetryCount < MAX_CAMERA_RETRIES) {
+      setCameraRetryCount(cameraRetryCount + 1);
+      // Re-trigger camera by closing and reopening modal
+      setCaptureTarget(null);
+      setTimeout(() => {
+        setCaptureTarget(captureTarget);
+      }, 100);
+    }
+  };
 
   const capturePhoto = () => {
     const video = videoRef.current;
@@ -152,13 +285,98 @@ export default function CheckInIdentity() {
     );
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const getReasonCodeMessage = (reasonCode: string | undefined): string => {
+    if (!reasonCode) return '';
+    const messages: Record<string, string> = {
+      DOCUMENT_NOT_GENUINE: 'Your document did not pass our security checks.',
+      DOCUMENT_EXPIRED: 'Your document has expired.',
+      FACE_NOT_MATCHED: 'The face in your photo does not match your document.',
+      CHECK_NOT_DONE: 'We could not complete the verification. Please try again.',
+      NAME_MISMATCH: 'The name on your document does not match your profile.',
+      DATE_OF_BIRTH_MISMATCH: 'The date of birth on your document does not match your profile.',
+    };
+    return messages[reasonCode] || 'Verification could not be completed.';
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selfie || !identityDocument) return;
-    // Photos stay in the browser — they are not uploaded until an identity API exists.
+
     const enrolmentId = getCheckInEnrolment();
-    if (enrolmentId) completeCheckIn(enrolmentId);
-    navigate('/dashboard', { replace: true });
+    if (!enrolmentId) {
+      setUploadError('No active enrolment found. Please go back and try again.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setUploadError(null);
+
+    try {
+      // Step 1: Create upload forms
+      const uploadForms = await createUploadForms(enrolmentId);
+
+      // Step 2: Upload document image to S3
+      await uploadToS3(
+        uploadForms.documentUpload.presignedUrl,
+        uploadForms.documentUpload.fields,
+        identityDocument
+      );
+
+      // Step 3: Upload selfie to S3
+      await uploadToS3(
+        uploadForms.portraitUpload.presignedUrl,
+        uploadForms.portraitUpload.fields,
+        selfie
+      );
+
+      // Step 4: Submit verification
+      const verificationResult = await submitVerification(enrolmentId, uploadForms.uploadId);
+      setVerificationStatus(verificationResult);
+
+      // Handle different verification statuses
+      switch (verificationResult.status) {
+        case IdentityVerificationStatus.VERIFIED:
+          // Mark check-in as complete and navigate
+          completeCheckIn(enrolmentId);
+          navigate('/dashboard', { replace: true });
+          break;
+
+        case IdentityVerificationStatus.FAILED:
+          // Show failure reason and attempt count
+          const reasonMsg = getReasonCodeMessage(verificationResult.reasonCode);
+          const attemptsMsg =
+            verificationResult.attemptsRemaining > 0
+              ? `You have ${verificationResult.attemptsRemaining} attempt${verificationResult.attemptsRemaining === 1 ? '' : 's'} remaining.`
+              : 'You have no attempts remaining.';
+          setUploadError(`${reasonMsg} ${attemptsMsg}`);
+          // Stay on page; allow retry if attempts remain
+          break;
+
+        case IdentityVerificationStatus.PENDING_REVIEW:
+          // Show pending review message, do not navigate
+          const reviewMsg = getReasonCodeMessage(verificationResult.reasonCode);
+          setUploadError(
+            `${reviewMsg} Your verification is under review. You'll be notified when it's complete.`
+          );
+          break;
+
+        default:
+          // Should not reach here with valid backend response
+          setUploadError('An unexpected verification status was returned.');
+      }
+    } catch (error: any) {
+      console.error('Identity verification failed:', error);
+
+      if (error instanceof ApiError) {
+        setUploadError(error.message);
+      } else if (error instanceof Error) {
+        setUploadError(error.message);
+      } else {
+        setUploadError('Identity verification failed. Please try again.');
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -218,6 +436,7 @@ export default function CheckInIdentity() {
               file={identityDocument}
               onTakePhoto={() => setCaptureTarget('document')}
               onFileChange={setIdentityDocument}
+              onError={setUploadError}
             />
             <UploadField
               id="selfie"
@@ -228,6 +447,7 @@ export default function CheckInIdentity() {
               file={selfie}
               onTakePhoto={() => setCaptureTarget('portrait')}
               onFileChange={setSelfie}
+              onError={setUploadError}
             />
           </div>
 
@@ -238,33 +458,119 @@ export default function CheckInIdentity() {
             className="max-w-xl!"
           >
             {cameraError ? (
-              <p role="alert" className="mb-4 text-sm text-error">
-                {cameraError}
-              </p>
+              <div className="space-y-4">
+                <p role="alert" className="text-sm text-error font-medium">
+                  {cameraError}
+                </p>
+                {cameraErrorType !== CameraErrorType.NOT_SUPPORTED && cameraRetryCount < MAX_CAMERA_RETRIES && (
+                  <div className="space-y-2">
+                    <p className="text-xs text-slate">
+                      Attempt {cameraRetryCount + 1} of {MAX_CAMERA_RETRIES}
+                    </p>
+                    <Button variant="primary" fullWidth onClick={handleCameraRetry}>
+                      Retry Camera
+                    </Button>
+                  </div>
+                )}
+                {cameraRetryCount >= MAX_CAMERA_RETRIES && (
+                  <p className="text-xs text-slate font-medium">
+                    Unable to access camera after {MAX_CAMERA_RETRIES} attempts. Please use file upload instead.
+                  </p>
+                )}
+              </div>
             ) : (
-              <video
-                ref={videoRef}
-                autoPlay
-                playsInline
-                muted
-                onLoadedMetadata={() => setCameraReady(true)}
-                aria-label="Camera preview"
-                className={`w-full aspect-video mb-4 rounded-md bg-ink object-cover ${
-                  captureTarget === 'portrait' ? '-scale-x-100' : ''
-                }`}
-              />
+              <div className="space-y-4">
+                <div className="relative bg-ink rounded-md overflow-hidden">
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    onLoadedMetadata={() => setCameraReady(true)}
+                    aria-label="Camera preview"
+                    className={`w-full aspect-video bg-ink object-cover ${
+                      captureTarget === 'portrait' ? '-scale-x-100' : ''
+                    }`}
+                  />
+                  {/* Alignment frame overlay */}
+                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                    {captureTarget === 'portrait' ? (
+                      // Circular frame for selfie
+                      <div className="relative w-48 h-48 border-4 border-brand-primary rounded-full opacity-40" />
+                    ) : (
+                      // Rectangular frame for document
+                      <div className="relative w-56 h-80 border-4 border-brand-primary opacity-40">
+                        <div className="absolute top-2 left-2 w-6 h-6 border-t-2 border-l-2 border-brand-primary" />
+                        <div className="absolute top-2 right-2 w-6 h-6 border-t-2 border-r-2 border-brand-primary" />
+                        <div className="absolute bottom-2 left-2 w-6 h-6 border-b-2 border-l-2 border-brand-primary" />
+                        <div className="absolute bottom-2 right-2 w-6 h-6 border-b-2 border-r-2 border-brand-primary" />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Guidance text */}
+                <div className="bg-surface-brand border border-brand-primary/20 rounded-lg p-3">
+                  {captureTarget === 'portrait' ? (
+                    <div className="text-xs text-slate space-y-1">
+                      <p className="font-semibold text-ink">Take a clear selfie:</p>
+                      <ul className="list-disc list-inside space-y-0.5">
+                        <li>Centre your face in the circle</li>
+                        <li>Good lighting and no shadows</li>
+                        <li>Remove glasses if possible</li>
+                        <li>No face coverings</li>
+                      </ul>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-slate space-y-1">
+                      <p className="font-semibold text-ink">Take a clear photo of your document:</p>
+                      <ul className="list-disc list-inside space-y-0.5">
+                        <li>Align document within the frame</li>
+                        <li>All four corners must be visible</li>
+                        <li>Avoid glare and reflections</li>
+                        <li>Use plain background</li>
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
-            <div className="flex justify-end gap-3">
-              <Button variant="secondary" onClick={() => setCaptureTarget(null)}>
-                Cancel
-              </Button>
-              {!cameraError && (
+
+            {!cameraError && (
+              <div className="flex justify-end gap-3 mt-4">
+                <Button variant="secondary" onClick={() => setCaptureTarget(null)}>
+                  Cancel
+                </Button>
                 <Button variant="primary" onClick={capturePhoto} disabled={!cameraReady}>
                   Capture photo
                 </Button>
-              )}
-            </div>
+              </div>
+            )}
+
+            {cameraError && (
+              <div className="flex justify-end gap-3 mt-4">
+                <Button variant="secondary" onClick={() => setCaptureTarget(null)}>
+                  Close
+                </Button>
+              </div>
+            )}
           </Modal>
+
+          {/* Error message display */}
+          {uploadError && (
+            <div className="mb-4 px-4 py-3 rounded-lg bg-error/10 border border-error/20 text-error text-[13px]">
+              {uploadError}
+            </div>
+          )}
+
+          {/* Attempts remaining display for FAILED status */}
+          {verificationStatus?.status === IdentityVerificationStatus.FAILED &&
+            verificationStatus.attemptsRemaining > 0 && (
+              <div className="mb-4 px-4 py-3 rounded-lg bg-warning/10 border border-warning/20 text-warning text-[13px]">
+                {verificationStatus.attemptsRemaining} attempt{verificationStatus.attemptsRemaining === 1 ? '' : 's'}{' '}
+                remaining.
+              </div>
+            )}
 
           <div className="flex items-start gap-2.25 mt-4 px-3.5 py-3 rounded-lg bg-surface-light text-slate text-[11px]">
             <span className="inline-flex items-center justify-center w-[17px] h-[17px] flex-shrink-0 rounded-full bg-slate text-white text-[10px] font-black">i</span>
@@ -273,8 +579,12 @@ export default function CheckInIdentity() {
 
           <div className="flex items-center justify-between gap-4 mt-7 pt-5.5 border-t border-border-alt md:flex-row flex-col-reverse md:items-center">
             <Link to="/check-in/about" className="text-slate text-[12px] font-bold no-underline">Back</Link>
-            <button type="submit" disabled={!selfie || !identityDocument} className="min-h-[42px] px-5 py-2.75 rounded-[10px] border-none bg-brand-primary text-white cursor-pointer text-[13px] font-black hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed disabled:saturate-55 w-full md:w-auto">
-              Complete check-in
+            <button 
+              type="submit" 
+              disabled={!selfie || !identityDocument || isSubmitting || (verificationStatus?.status === IdentityVerificationStatus.FAILED && verificationStatus.attemptsRemaining === 0) || verificationStatus?.status === IdentityVerificationStatus.PENDING_REVIEW} 
+              className="min-h-[42px] px-5 py-2.75 rounded-[10px] border-none bg-brand-primary text-white cursor-pointer text-[13px] font-black hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed disabled:saturate-55 w-full md:w-auto"
+            >
+              {isSubmitting ? 'Verifying...' : 'Complete check-in'}
             </button>
           </div>
         </form>

@@ -37,3 +37,13 @@ export type { GuardianAgreementType } from './enrolment.types';
 
 // Payment types
 export type { PaymentSession, CreatePaymentRequest, CreatePaymentResponse } from './payment.types';
+
+// Identity Verification types
+export type {
+  IdentityVerificationUpload,
+  IdentityVerificationUploadForm,
+  VerifyIdentityRequest,
+  VerificationStatus,
+  IdentityVerificationStatus,
+  FaceMatchStatus,
+} from './identityVerification.types';
