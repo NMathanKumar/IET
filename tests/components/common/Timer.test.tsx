@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { Timer } from '@components/common/Timer/Timer';
 
 describe('Timer', () => {
@@ -69,5 +69,44 @@ describe('Timer', () => {
     const { container } = render(<Timer initialSeconds={30} isActive={false} />);
     const display = container.querySelector('[aria-live]');
     expect(display).toHaveAttribute('aria-live', 'polite');
+  });
+
+  it('counts down when active, emits onTick and onComplete, and stops when deactivated', () => {
+    jest.useFakeTimers();
+    try {
+      const onTick = jest.fn();
+      const onComplete = jest.fn();
+
+      const { rerender } = render(
+        <Timer initialSeconds={2} isActive={true} onTick={onTick} onComplete={onComplete} />
+      );
+
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(screen.getByText('00:01')).toBeInTheDocument();
+      expect(onTick).toHaveBeenCalledWith(1);
+
+      // Pause while active interval exists
+      rerender(
+        <Timer initialSeconds={2} isActive={false} onTick={onTick} onComplete={onComplete} />
+      );
+      act(() => {
+        jest.advanceTimersByTime(2000);
+      });
+      expect(onComplete).not.toHaveBeenCalled();
+
+      // Resume and finish countdown
+      rerender(
+        <Timer initialSeconds={2} isActive={true} onTick={onTick} onComplete={onComplete} />
+      );
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(screen.getByText('00:00')).toBeInTheDocument();
+      expect(onComplete).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
