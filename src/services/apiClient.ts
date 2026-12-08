@@ -28,6 +28,7 @@ export interface ApiErrorPayload {
   title?: string;
   nextEligibleAt?: string;
   errors?: string[];
+  imageProblems?: string[];
   [key: string]: unknown;
 }
 
@@ -36,6 +37,7 @@ export class ApiError extends Error {
   public readonly title?: string;
   public readonly nextEligibleAt?: string;
   public readonly validationErrors?: string[];
+  public readonly imageProblems?: string[];
 
   constructor(
     public readonly status: number,
@@ -61,6 +63,14 @@ export class ApiError extends Error {
         const errors = payload.errors.filter((item): item is string => typeof item === 'string');
         if (errors.length > 0) {
           this.validationErrors = errors;
+        }
+      }
+      if (Array.isArray(payload.imageProblems)) {
+        const problems = payload.imageProblems.filter(
+          (item): item is string => typeof item === 'string'
+        );
+        if (problems.length > 0) {
+          this.imageProblems = problems;
         }
       }
     }
@@ -131,15 +141,55 @@ function isSuccessStatus(status: number): boolean {
   return status >= 200 && status < 300;
 }
 
+function createTimeoutError(cause?: unknown): ApiError {
+  return new ApiError(
+    408,
+    'Request Timeout',
+    'The request timed out. Please check your connection and try again.',
+    cause
+  );
+}
+
+async function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  if (signal.aborted) {
+    throw createTimeoutError(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(createTimeoutError(signal.reason));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
 /**
  * Parse JSON response safely
  */
-async function parseJsonResponse<T>(response: Response): Promise<T> {
+async function parseJsonResponse<T>(response: Response, signal?: AbortSignal): Promise<T> {
   const contentType = response.headers.get('content-type');
   if (contentType && contentType.includes('application/json')) {
     try {
-      return (await response.json()) as T;
+      return await withAbortSignal(response.json() as Promise<T>, signal);
     } catch (error) {
+      if (error instanceof ApiError && error.status === 408) {
+        throw error;
+      }
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw createTimeoutError(error);
+      }
       throw new ApiError(
         response.status,
         response.statusText,
@@ -155,14 +205,19 @@ async function parseJsonResponse<T>(response: Response): Promise<T> {
   );
 }
 
+export interface RequestOptions {
+  timeoutMs?: number;
+}
+
 /**
  * Core request logic shared by all request variants
- * Handles authentication, error handling, and response parsing
+ * Handles authentication, timeout, error handling, and response parsing
  */
 async function performRequest<T = unknown>(
   url: string,
   method: HttpMethod,
-  body?: unknown
+  body?: unknown,
+  options?: RequestOptions
 ): Promise<ApiResponse<T>> {
   const headers: HeadersInit = {
     'Content-Type': 'application/json',
@@ -179,93 +234,119 @@ async function performRequest<T = unknown>(
     headers['Authorization'] = `Bearer ${accessToken}`;
   }
 
+  const timeoutMs = options?.timeoutMs;
+  const controller = typeof timeoutMs === 'number' && timeoutMs > 0 ? new AbortController() : null;
+  const timeoutId =
+    controller && typeof timeoutMs === 'number'
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : null;
+
   const requestInit: ApiRequestInit = {
     method,
     headers,
     body: body !== undefined && body !== null ? JSON.stringify(body) : undefined,
+    ...(controller ? { signal: controller.signal } : {}),
   };
 
-  let response: Response;
-
   try {
-    response = await fetch(url, requestInit);
-  } catch (networkError) {
-    throw new ApiError(
-      0,
-      'Network Error',
-      'Network request failed. Please check your connection.',
-      networkError
-    );
-  }
+    let response: Response;
 
-  // Handle 201/204 No Content - no body to parse
-  if (response.status === 204 || response.status === 201) {
-    const contentType = response.headers.get('content-type');
-    if (contentType && contentType.includes('application/json')) {
-      try {
-        const responseClone = response.clone();
-        const text = await responseClone.text();
-        if (text) {
-          const jsonData = JSON.parse(text);
-          return {
-            data: jsonData as T,
-            status: response.status,
-            statusText: response.statusText,
-          };
-        }
-      } catch (parseErr) {
-        // Could not parse response body
+    try {
+      response = await fetch(url, requestInit);
+    } catch (networkError) {
+      if (networkError instanceof Error && networkError.name === 'AbortError') {
+        throw createTimeoutError(networkError);
       }
+      throw new ApiError(
+        0,
+        'Network Error',
+        'Network request failed. Please check your connection.',
+        networkError
+      );
     }
-    
+
+    // Handle 201/204 No Content - no body to parse
+    if (response.status === 204 || response.status === 201) {
+      const contentType = response.headers.get('content-type');
+      if (contentType && contentType.includes('application/json')) {
+        try {
+          const responseClone = response.clone();
+          const text = await withAbortSignal(responseClone.text(), controller?.signal);
+          if (text) {
+            const jsonData = JSON.parse(text);
+            return {
+              data: jsonData as T,
+              status: response.status,
+              statusText: response.statusText,
+            };
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof ApiError && parseErr.status === 408) {
+            throw parseErr;
+          }
+          if (parseErr instanceof Error && parseErr.name === 'AbortError') {
+            throw createTimeoutError(parseErr);
+          }
+          // Could not parse response body
+        }
+      }
+
+      return {
+        data: undefined,
+        status: response.status,
+        statusText: response.statusText,
+      };
+    }
+
+    const responseClone = response.clone();
+    let responseJson: T | undefined;
+    let parseError: Error | undefined;
+
+    try {
+      responseJson = await parseJsonResponse<T>(responseClone, controller?.signal);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 408) {
+        throw err;
+      }
+      parseError = err as Error;
+    }
+
+    if (parseError) {
+      // For error responses, include the raw text for debugging
+      const text = await withAbortSignal(responseClone.text(), controller?.signal);
+      throw new ApiError(response.status, response.statusText, parseError.message, text);
+    }
+
+    if (!isSuccessStatus(response.status)) {
+      const payload =
+        typeof responseJson === 'object' && responseJson !== null
+          ? (responseJson as Record<string, unknown>)
+          : undefined;
+      const rawMessage = payload?.message;
+      const rawErrors = Array.isArray(payload?.errors)
+        ? payload.errors.filter((item): item is string => typeof item === 'string')
+        : [];
+
+      const resolvedMessage =
+        typeof rawMessage === 'string' && rawMessage.length > 0
+          ? rawMessage
+          : rawErrors.length > 0
+            ? rawErrors.join('; ')
+            : response.statusText || 'An error occurred';
+
+      throw new ApiError(response.status, response.statusText, resolvedMessage, responseJson);
+    }
+
     return {
-      data: undefined,
+      data: responseJson,
       status: response.status,
       statusText: response.statusText,
     };
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
   }
-
-  const responseClone = response.clone();
-  let responseJson: T | undefined;
-  let parseError: Error | undefined;
-
-  try {
-    responseJson = await parseJsonResponse<T>(responseClone);
-  } catch (err) {
-    parseError = err as Error;
-  }
-
-  if (parseError) {
-    // For error responses, include the raw text for debugging
-    const text = await responseClone.text();
-    throw new ApiError(response.status, response.statusText, parseError.message, text);
-  }
-
-  if (!isSuccessStatus(response.status)) {
-    const payload =
-      typeof responseJson === 'object' && responseJson !== null
-        ? (responseJson as Record<string, unknown>)
-        : undefined;
-    const rawMessage = payload?.message;
-    const rawErrors = Array.isArray(payload?.errors)
-      ? payload.errors.filter((item): item is string => typeof item === 'string')
-      : [];
-
-    const resolvedMessage =
-      typeof rawMessage === 'string' && rawMessage.length > 0
-        ? rawMessage
-        : rawErrors.length > 0
-          ? rawErrors.join('; ')
-          : response.statusText || 'An error occurred';
-
-    throw new ApiError(response.status, response.statusText, resolvedMessage, responseJson);
-  }
-
-  return {
-    data: responseJson,
-    status: response.status,
-    statusText: response.statusText,
-  };
 }
 
 /**
@@ -280,6 +361,8 @@ export async function apiRequest<T = unknown>(
   return performRequest<T>(url, method, body);
 }
 
+const DEFAULT_CUSTOM_BASE_TIMEOUT_MS = 30_000;
+
 /**
  * Make an authenticated HTTP request to a custom base URL
  * Used for services with dedicated API endpoints (e.g., Identity Verification)
@@ -288,7 +371,8 @@ export async function apiRequestWithBaseUrl<T = unknown>(
   path: string,
   baseUrl: string,
   method: HttpMethod = 'GET',
-  body?: unknown
+  body?: unknown,
+  options?: RequestOptions
 ): Promise<ApiResponse<T>> {
   if (!baseUrl) {
     throw new Error('baseUrl is required');
@@ -298,7 +382,9 @@ export async function apiRequestWithBaseUrl<T = unknown>(
   const normalizedPath = path.replace(/^\/+/, '');
   const url = `${normalizedBase}/${normalizedPath}`;
 
-  return performRequest<T>(url, method, body);
+  return performRequest<T>(url, method, body, {
+    timeoutMs: options?.timeoutMs ?? DEFAULT_CUSTOM_BASE_TIMEOUT_MS,
+  });
 }
 
 /**

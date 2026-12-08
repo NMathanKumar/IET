@@ -66,6 +66,19 @@ export enum FaceMatchStatus {
 }
 
 /**
+ * Document Image Quality Problem enumeration (returned on 422 UnreadableDocumentError)
+ */
+export enum ImageProblem {
+  GLARE = 'GLARE',
+  BLUR = 'BLUR',
+  LOW_RESOLUTION = 'LOW_RESOLUTION',
+  PERSPECTIVE = 'PERSPECTIVE',
+  DOCUMENT_CUT_OFF = 'DOCUMENT_CUT_OFF',
+  TOO_DARK = 'TOO_DARK',
+  DOCUMENT_COVERED = 'DOCUMENT_COVERED',
+}
+
+/**
  * Verification Status Response
  * POST /test-takers/v1/me/identity-verifications (201 Created)
  */
@@ -93,9 +106,13 @@ export interface VerificationStatus {
   /** How alike the selfie and photo on document are, 0..100 */
   faceMatchSimilarity: number;
   /** When the verification was created */
-  createdAt: string;
-  /** When the verification was last updated */
-  updatedAt: string;
+  createdOn: string;
+  /** When the verification was last modified */
+  modifiedOn: string;
+  /** {user pool id}:{sub} of the test taker who asked for the verification */
+  createdBy: string;
+  /** Same as createdBy */
+  modifiedBy: string;
   /** The bucket of the selfie */
   portraitS3Bucket: string;
   /** The key of the selfie in the bucket */
@@ -109,11 +126,21 @@ export interface VerificationStatus {
 }
 
 /**
- * Error Response (401, 404, 409, 422, 502)
+ * Error Response (401, 404, 409, 422 invalid JSON, 502)
  */
 export interface ErrorResponse {
   /** Error message */
   message: string;
+}
+
+/**
+ * Unreadable Document Error Response (422)
+ */
+export interface UnreadableDocumentErrorResponse {
+  /** Error message */
+  message: string;
+  /** Specific image quality issues to fix before retrying */
+  imageProblems: ImageProblem[];
 }
 
 /**

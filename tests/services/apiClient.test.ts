@@ -4,6 +4,7 @@
 
 import {
   apiRequest,
+  apiRequestWithBaseUrl,
   apiGet,
   apiPost,
   apiPut,
@@ -354,6 +355,78 @@ describe('apiClient', () => {
       });
     });
 
+    it('preserves structured imageProblems on 422 UnreadableDocumentError responses', async () => {
+      const unreadableBody = {
+        message: 'The document could not be read',
+        imageProblems: ['GLARE', 'BLUR'],
+      };
+
+      mockFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify(unreadableBody), {
+          status: 422,
+          statusText: 'Unprocessable Entity',
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+      await expect(
+        apiRequestWithBaseUrl('/test-takers/v1/me/identity-verifications', 'https://idv.example.com', 'POST', {
+          enrolmentId: 'e1',
+          uploadId: 'u1',
+        })
+      ).rejects.toMatchObject({
+        status: 422,
+        message: 'The document could not be read',
+        imageProblems: ['GLARE', 'BLUR'],
+      });
+    });
+
+    it('throws 408 ApiError when a request times out via AbortError', async () => {
+      const abortErr = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+      mockFetch.mockRejectedValueOnce(abortErr);
+
+      await expect(
+        apiRequestWithBaseUrl('/test-takers/v1/me/identity-verifications', 'https://idv.example.com', 'POST', {})
+      ).rejects.toMatchObject({
+        status: 408,
+        statusText: 'Request Timeout',
+      });
+    });
+
+    it('throws 408 ApiError when response body parsing stalls past timeoutMs', async () => {
+      jest.useFakeTimers();
+      try {
+        const stalledResponse = {
+          status: 200,
+          statusText: 'OK',
+          headers: new Headers({ 'content-type': 'application/json' }),
+          clone() {
+            return this;
+          },
+          json: () => new Promise(() => {}),
+        } as unknown as Response;
+        mockFetch.mockResolvedValueOnce(stalledResponse);
+
+        const promise = apiRequestWithBaseUrl(
+          '/test-takers/v1/me/identity-verifications',
+          'https://idv.example.com',
+          'POST',
+          {},
+          { timeoutMs: 100 }
+        );
+
+        const assertion = expect(promise).rejects.toMatchObject({
+          status: 408,
+          statusText: 'Request Timeout',
+        });
+
+        await jest.advanceTimersByTimeAsync(100);
+        await assertion;
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('throws ApiError for network failures', async () => {
       mockFetch.mockRejectedValue(new Error('Network error'));
 
@@ -476,6 +549,46 @@ describe('apiClient', () => {
       expect(mockFetch).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ method: 'DELETE' })
+      );
+    });
+  });
+
+  describe('apiRequestWithBaseUrl', () => {
+    it('throws when baseUrl is empty', async () => {
+      await expect(apiRequestWithBaseUrl('/health', '', 'GET')).rejects.toThrow(
+        'baseUrl is required'
+      );
+    });
+
+    it('normalizes slashes and calls custom base URL with Bearer token', async () => {
+      const mockToken = createMockJWT();
+      jest.mocked(fetchAuthSession).mockResolvedValueOnce({
+        tokens: { accessToken: mockToken },
+      } as AuthSession);
+      mockFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+      const res = await apiRequestWithBaseUrl<{ ok: boolean }>(
+        '/test-takers/v1/me/identity-verification-uploads',
+        'https://idv.example.com///',
+        'POST',
+        { enrolmentId: 'enrol-1' }
+      );
+
+      expect(res.data).toEqual({ ok: true });
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://idv.example.com/test-takers/v1/me/identity-verification-uploads',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ enrolmentId: 'enrol-1' }),
+          headers: expect.objectContaining({
+            Authorization: `Bearer ${mockToken.toString()}`,
+          }),
+        })
       );
     });
   });

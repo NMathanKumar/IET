@@ -76,51 +76,136 @@ describe('CheckInIdentity Camera UX (MSP-2962 Phase 1)', () => {
   });
 
   describe('Camera Error Classification', () => {
-    it('should display permission denied message', () => {
-      // Test requires mocking getUserMedia to throw NotAllowedError
-      // This validates error classification logic exists
-      renderComponent();
+    it('should display permission denied message', async () => {
+      const permissionError = Object.assign(new Error('Permission denied'), {
+        name: 'NotAllowedError',
+      });
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: { getUserMedia: jest.fn().mockRejectedValue(permissionError) },
+        configurable: true,
+      });
 
-      // Component structure allows for error message display
-      // Actual error message depends on simulated error scenario
+      renderComponent();
+      fireEvent.click(screen.getAllByText('Take photo')[0]);
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(/camera permission denied/i);
+      expect(screen.getByRole('button', { name: /retry camera/i })).toBeInTheDocument();
+      expect(screen.getByText('Attempt 1 of 3')).toBeInTheDocument();
     });
 
-    it('should display device not found message', () => {
-      // Test requires mocking getUserMedia to throw NotFoundError
-      renderComponent();
+    it('should display device not found message', async () => {
+      const notFoundError = Object.assign(new Error('Requested device not found'), {
+        name: 'NotFoundError',
+      });
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: { getUserMedia: jest.fn().mockRejectedValue(notFoundError) },
+        configurable: true,
+      });
 
-      // Component structure allows for error message display
+      renderComponent();
+      fireEvent.click(screen.getAllByText('Take photo')[0]);
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(/no camera found on your device/i);
     });
 
-    it('should display browser not supported message', () => {
-      // Test requires mocking navigator.mediaDevices as undefined
-      renderComponent();
+    it('should display browser not supported message', async () => {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: undefined,
+        configurable: true,
+      });
 
-      // Component structure allows for error message display
+      renderComponent();
+      fireEvent.click(screen.getAllByText('Take photo')[0]);
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        /your browser does not support camera access/i
+      );
+      expect(screen.queryByRole('button', { name: /retry camera/i })).not.toBeInTheDocument();
     });
   });
 
   describe('Camera Retry UI', () => {
-    it('should track retry attempt count', () => {
-      renderComponent();
+    it('should track retry attempt count, re-invoke getUserMedia, and show fallback message after max retries', async () => {
+      const permissionError = Object.assign(new Error('Permission denied'), {
+        name: 'NotAllowedError',
+      });
+      const getUserMedia = jest.fn().mockRejectedValue(permissionError);
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: { getUserMedia },
+        configurable: true,
+      });
 
-      // Component maintains cameraRetryCount state
-      // Verified through state management and conditional rendering
+      renderComponent();
+      fireEvent.click(screen.getAllByText('Take photo')[0]);
+
+      expect(await screen.findByText('Attempt 1 of 3')).toBeInTheDocument();
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+      for (let attempt = 2; attempt <= 3; attempt += 1) {
+        fireEvent.click(screen.getByRole('button', { name: /retry camera/i }));
+        expect(await screen.findByText(`Attempt ${attempt} of 3`)).toBeInTheDocument();
+        expect(getUserMedia).toHaveBeenCalledTimes(attempt);
+      }
+
+      fireEvent.click(screen.getByRole('button', { name: /retry camera/i }));
+      expect(
+        await screen.findByText(
+          'Unable to access camera after 3 attempts. Please use file upload instead.'
+        )
+      ).toBeInTheDocument();
+      expect(getUserMedia).toHaveBeenCalledTimes(4);
+      expect(getUserMedia).toHaveBeenLastCalledWith({
+        video: { facingMode: 'environment' },
+        audio: false,
+      });
     });
+  });
 
-    it('should show retry button after camera error', () => {
-      // Test requires simulating getUserMedia error
-      renderComponent();
+  describe('Photo Capture', () => {
+    it('captures document and selfie photos from video stream', async () => {
+      const drawImage = jest.fn();
+      const origCreateElement = document.createElement.bind(document);
+      const createElementSpy = jest
+        .spyOn(document, 'createElement')
+        .mockImplementation((tagName: string) => {
+          const el = origCreateElement(tagName);
+          if (tagName === 'canvas') {
+            (el as HTMLCanvasElement).getContext = jest
+              .fn()
+              .mockReturnValue({ drawImage }) as unknown as HTMLCanvasElement['getContext'];
+            (el as HTMLCanvasElement).toBlob = ((cb: BlobCallback) => {
+              cb(new Blob(['img'], { type: 'image/jpeg' }));
+            }) as HTMLCanvasElement['toBlob'];
+          }
+          return el;
+        });
 
-      // Retry button should appear in error state (conditional on error type and retry count)
-    });
+      try {
+        renderComponent();
 
-    it('should show fallback message after max retries', () => {
-      // Test requires simulating multiple camera failures
-      renderComponent();
+        // Open document camera and trigger metadata loaded
+        fireEvent.click(screen.getAllByText('Take photo')[0]);
+        const docVideo = await screen.findByLabelText('Camera preview');
+        Object.defineProperty(docVideo, 'videoWidth', { value: 640, configurable: true });
+        Object.defineProperty(docVideo, 'videoHeight', { value: 480, configurable: true });
+        fireEvent.loadedMetadata(docVideo);
 
-      // After 3 retries, should show:
-      // "Unable to access camera after 3 attempts. Please use file upload instead."
+        fireEvent.click(screen.getByRole('button', { name: /capture photo/i }));
+        expect(await screen.findByText(/document-photo\.jpg/i)).toBeInTheDocument();
+
+        // Open selfie camera and capture
+        fireEvent.click(screen.getAllByText('Take selfie')[0]);
+        const selfieVideo = await screen.findByLabelText('Camera preview');
+        Object.defineProperty(selfieVideo, 'videoWidth', { value: 640, configurable: true });
+        Object.defineProperty(selfieVideo, 'videoHeight', { value: 480, configurable: true });
+        fireEvent.loadedMetadata(selfieVideo);
+
+        fireEvent.click(screen.getByRole('button', { name: /capture photo/i }));
+        expect(await screen.findByText(/portrait-photo\.jpg/i)).toBeInTheDocument();
+        expect(drawImage).toHaveBeenCalledTimes(2);
+      } finally {
+        createElementSpy.mockRestore();
+      }
     });
   });
 

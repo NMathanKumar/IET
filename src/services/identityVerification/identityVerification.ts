@@ -2,34 +2,157 @@
  * Identity Verification Service
  * API client for identity verification endpoints
  *
- * Uses a dedicated API base URL (VITE_IDENTITY_VERIFICATION_API_BASE_URL)
- * Falls back to VITE_API_BASE_URL if dedicated URL is not configured.
+ * Uses the dedicated API base URL (VITE_IDENTITY_VERIFICATION_API_BASE_URL).
+ * Never falls back to VITE_API_BASE_URL to keep IDV and Enrolment APIs isolated.
  * All endpoints require Bearer token authentication.
  */
 
-import { apiRequestWithBaseUrl } from '../apiClient';
+import { ApiError, apiRequestWithBaseUrl } from '../apiClient';
 import {
   IdentityVerificationUpload,
+  ImageProblem,
   VerifyIdentityRequest,
   VerificationStatus,
 } from '../enrolment/types/identityVerification.types';
 
+const S3_UPLOAD_TIMEOUT_MS = 30_000;
+
+export const IMAGE_PROBLEM_GUIDANCE: Record<ImageProblem, string> = {
+  [ImageProblem.GLARE]: 'Avoid glare and reflections on your document.',
+  [ImageProblem.BLUR]: 'Hold your camera steady so the text is sharp and clear.',
+  [ImageProblem.LOW_RESOLUTION]:
+    'Move closer or upload a higher-resolution photo so all details are legible.',
+  [ImageProblem.PERSPECTIVE]:
+    'Hold the camera straight above your document rather than at an angle.',
+  [ImageProblem.DOCUMENT_CUT_OFF]:
+    'Ensure all four corners of your document are visible in the frame.',
+  [ImageProblem.TOO_DARK]: 'Take the photo in brighter, even lighting.',
+  [ImageProblem.DOCUMENT_COVERED]:
+    'Make sure fingers or objects do not cover any part of your document.',
+};
+
 /**
- * Get the Identity Verification API base URL
- * Falls back to VITE_API_BASE_URL if dedicated URL is not configured
+ * Map a backend ImageProblem code to actionable retake guidance
+ */
+export function getImageProblemGuidance(problem: string): string | null {
+  return IMAGE_PROBLEM_GUIDANCE[problem as ImageProblem] ?? null;
+}
+
+export interface FormattedIdentityVerificationError {
+  message: string;
+  imageProblems: string[];
+}
+
+/**
+ * Translate API, S3, timeout, and network errors into safe user-facing messages
+ */
+export function formatIdentityVerificationError(error: unknown): FormattedIdentityVerificationError {
+  if (error instanceof ApiError) {
+    if (error.status === 422) {
+      const problems = error.imageProblems ?? [];
+      if (problems.length > 0) {
+        return {
+          message:
+            'We could not read your document. Please fix the following issues and try again:',
+          imageProblems: problems,
+        };
+      }
+      return {
+        message: 'We could not read your document. Please upload a clearer JPEG photo and try again.',
+        imageProblems: [],
+      };
+    }
+    if (error.status === 401) {
+      return {
+        message: 'Your session has expired. Please sign in again to continue.',
+        imageProblems: [],
+      };
+    }
+    if (error.status === 404) {
+      return {
+        message:
+          'We could not find a paid enrolment eligible for identity verification. Please return to your dashboard and try again.',
+        imageProblems: [],
+      };
+    }
+    if (error.status === 408) {
+      return {
+        message: 'The verification request timed out. Please check your connection and try again.',
+        imageProblems: [],
+      };
+    }
+    if (error.status === 409) {
+      const lower = error.message.toLowerCase();
+      if (lower.includes('already verified')) {
+        return {
+          message: 'Your identity has already been verified for this enrolment.',
+          imageProblems: [],
+        };
+      }
+      if (lower.includes('in review')) {
+        return {
+          message: 'Your identity verification is already under review.',
+          imageProblems: [],
+        };
+      }
+      return {
+        message:
+          'Your upload session expired or is no longer valid. Please retake or re-upload your photos and try again.',
+        imageProblems: [],
+      };
+    }
+    if (error.status === 429) {
+      return {
+        message: 'Too many verification attempts. Please wait a moment and try again.',
+        imageProblems: [],
+      };
+    }
+    if (error.status >= 500) {
+      return {
+        message: 'The identity verification service is temporarily unavailable. Please try again.',
+        imageProblems: [],
+      };
+    }
+    if (error.status === 0) {
+      return {
+        message:
+          'We could not reach the identity verification service. Please check your connection and try again.',
+        imageProblems: [],
+      };
+    }
+    return {
+      message: error.message || 'Identity verification failed. Please try again.',
+      imageProblems: [],
+    };
+  }
+
+  if (error instanceof Error) {
+    return {
+      message: error.message,
+      imageProblems: [],
+    };
+  }
+
+  return {
+    message: 'Identity verification failed. Please try again.',
+    imageProblems: [],
+  };
+}
+
+/**
+ * Get the dedicated Identity Verification API base URL.
+ * Fails explicitly if VITE_IDENTITY_VERIFICATION_API_BASE_URL is missing so requests never leak to VITE_API_BASE_URL.
  */
 function getIdentityVerificationApiBaseUrl(): string {
-  const dedicatedUrl = import.meta.env?.VITE_IDENTITY_VERIFICATION_API_BASE_URL;
-  const fallbackUrl = import.meta.env?.VITE_API_BASE_URL;
+  const dedicatedUrl = import.meta.env?.VITE_IDENTITY_VERIFICATION_API_BASE_URL?.trim();
 
-  if (!dedicatedUrl && !fallbackUrl) {
+  if (!dedicatedUrl) {
     throw new Error(
-      'Neither VITE_IDENTITY_VERIFICATION_API_BASE_URL nor VITE_API_BASE_URL is configured. ' +
-        'Set one of them in environment.'
+      'VITE_IDENTITY_VERIFICATION_API_BASE_URL is not configured. Set the dedicated Identity Verification API base URL.'
     );
   }
 
-  return dedicatedUrl || fallbackUrl;
+  return dedicatedUrl;
 }
 
 /**
@@ -119,20 +242,28 @@ export async function uploadToS3(
   // Append the file with field name 'file'
   formData.append('file', imageFile);
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), S3_UPLOAD_TIMEOUT_MS);
+
   try {
     const response = await fetch(presignedUrl, {
       method: 'POST',
       body: formData,
+      signal: controller.signal,
     });
 
     if (!response.ok) {
       throw new Error(`S3 upload failed: ${response.status} ${response.statusText}`);
     }
   } catch (error) {
-    // Re-throw network errors as-is
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error('S3 upload failed: Upload timed out. Please try again.');
+    }
     if (error instanceof Error) {
       throw new Error(`S3 upload failed: ${error.message}`);
     }
     throw new Error('S3 upload failed: Unknown error');
+  } finally {
+    clearTimeout(timeoutId);
   }
 }

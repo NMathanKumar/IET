@@ -46,4 +46,6 @@ export type {
   VerificationStatus,
   IdentityVerificationStatus,
   FaceMatchStatus,
+  ImageProblem,
+  UnreadableDocumentErrorResponse,
 } from './identityVerification.types';

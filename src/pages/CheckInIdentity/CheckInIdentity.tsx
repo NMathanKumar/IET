@@ -4,9 +4,10 @@ import AppIcon from '@components/AppIcon';
 import { Button } from '@components/common/Button';
 import { Modal } from '@components/common/Modal';
 import { completeCheckIn, getCheckInEnrolment } from '@utils/checkIn';
-import { ApiError } from '@services/apiClient';
 import {
   createUploadForms,
+  formatIdentityVerificationError,
+  getImageProblemGuidance,
   submitVerification,
   uploadToS3,
 } from '@services/identityVerification/identityVerification';
@@ -170,6 +171,7 @@ function UploadField({
             if (selectedFile) {
               const error = validateImageFile(selectedFile);
               if (error) {
+                event.target.value = '';
                 onError?.(error);
                 return;
               }
@@ -199,7 +201,9 @@ export default function CheckInIdentity() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraErrorType, setCameraErrorType] = useState<CameraErrorType | null>(null);
   const [cameraRetryCount, setCameraRetryCount] = useState(0);
+  const [cameraRetryNonce, setCameraRetryNonce] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [imageProblems, setImageProblems] = useState<string[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [verificationStatus, setVerificationStatus] = useState<VerificationStatus | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -247,7 +251,7 @@ export default function CheckInIdentity() {
       opened?.getTracks().forEach((track) => track.stop());
       setStream(null);
     };
-  }, [captureTarget]);
+  }, [captureTarget, cameraRetryNonce]);
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.srcObject = stream;
@@ -255,13 +259,14 @@ export default function CheckInIdentity() {
 
   const handleCameraRetry = () => {
     if (cameraRetryCount < MAX_CAMERA_RETRIES) {
-      setCameraRetryCount(cameraRetryCount + 1);
-      // Re-trigger camera by closing and reopening modal
-      setCaptureTarget(null);
-      setTimeout(() => {
-        setCaptureTarget(captureTarget);
-      }, 100);
+      setCameraRetryCount((prev) => prev + 1);
+      setCameraRetryNonce((prev) => prev + 1);
     }
+  };
+
+  const openCamera = (target: CaptureTarget) => {
+    setCameraRetryCount(0);
+    setCaptureTarget(target);
   };
 
   const capturePhoto = () => {
@@ -278,6 +283,8 @@ export default function CheckInIdentity() {
         const photo = new File([blob], `${target}-photo.jpg`, { type: 'image/jpeg' });
         if (target === 'portrait') setSelfie(photo);
         else setIdentityDocument(photo);
+        setUploadError(null);
+        setImageProblems([]);
         setCaptureTarget(null);
       },
       'image/jpeg',
@@ -300,16 +307,18 @@ export default function CheckInIdentity() {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selfie || !identityDocument) return;
+    if (!selfie || !identityDocument || isSubmitting) return;
 
     const enrolmentId = getCheckInEnrolment();
     if (!enrolmentId) {
       setUploadError('No active enrolment found. Please go back and try again.');
+      setImageProblems([]);
       return;
     }
 
     setIsSubmitting(true);
     setUploadError(null);
+    setImageProblems([]);
 
     try {
       // Step 1: Create upload forms
@@ -368,14 +377,9 @@ export default function CheckInIdentity() {
       }
     } catch (error: unknown) {
       console.error('Identity verification failed:', error);
-
-      if (error instanceof ApiError) {
-        setUploadError(error.message);
-      } else if (error instanceof Error) {
-        setUploadError(error.message);
-      } else {
-        setUploadError('Identity verification failed. Please try again.');
-      }
+      const formatted = formatIdentityVerificationError(error);
+      setUploadError(formatted.message);
+      setImageProblems(formatted.imageProblems);
     } finally {
       setIsSubmitting(false);
     }
@@ -436,9 +440,16 @@ export default function CheckInIdentity() {
               cameraLabel="Take photo"
               retakeLabel="Retake photo"
               file={identityDocument}
-              onTakePhoto={() => setCaptureTarget('document')}
-              onFileChange={setIdentityDocument}
-              onError={setUploadError}
+              onTakePhoto={() => openCamera('document')}
+              onFileChange={(selected) => {
+                setIdentityDocument(selected);
+                setUploadError(null);
+                setImageProblems([]);
+              }}
+              onError={(err) => {
+                setUploadError(err);
+                setImageProblems([]);
+              }}
             />
             <UploadField
               id="selfie"
@@ -447,9 +458,16 @@ export default function CheckInIdentity() {
               cameraLabel="Take selfie"
               retakeLabel="Retake selfie"
               file={selfie}
-              onTakePhoto={() => setCaptureTarget('portrait')}
-              onFileChange={setSelfie}
-              onError={setUploadError}
+              onTakePhoto={() => openCamera('portrait')}
+              onFileChange={(selected) => {
+                setSelfie(selected);
+                setUploadError(null);
+                setImageProblems([]);
+              }}
+              onError={(err) => {
+                setUploadError(err);
+                setImageProblems([]);
+              }}
             />
           </div>
 
@@ -560,8 +578,19 @@ export default function CheckInIdentity() {
 
           {/* Error message display */}
           {uploadError && (
-            <div className="mb-4 px-4 py-3 rounded-lg bg-error/10 border border-error/20 text-error text-[13px]">
-              {uploadError}
+            <div
+              role="alert"
+              className="mb-4 px-4 py-3 rounded-lg bg-error/10 border border-error/20 text-error text-[13px]"
+            >
+              <p className="font-semibold">{uploadError}</p>
+              {imageProblems.length > 0 && (
+                <ul className="mt-2 list-disc list-inside space-y-1 text-[12px]">
+                  {imageProblems.map((problem) => {
+                    const guidance = getImageProblemGuidance(problem);
+                    return <li key={problem}>{guidance ?? problem}</li>;
+                  })}
+                </ul>
+              )}
             </div>
           )}
 
