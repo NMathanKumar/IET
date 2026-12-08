@@ -10,10 +10,13 @@ export interface ComboboxProps {
   name: string;
   label: string;
   options: ComboboxOption[];
+  initialValue?: string;
 }
 
-export function Combobox({ id, name, label, options }: ComboboxProps) {
-  const [selectedOption, setSelectedOption] = useState<ComboboxOption | null>(null);
+export function Combobox({ id, name, label, options, initialValue }: ComboboxProps) {
+  const [selectedOption, setSelectedOption] = useState<ComboboxOption | null>(
+    () => options.find((option) => option.value === initialValue) ?? null
+  );
   const [query, setQuery] = useState('');
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -24,6 +27,10 @@ export function Combobox({ id, name, label, options }: ComboboxProps) {
   );
   const labelId = `${id}-label`;
   const listboxId = `${id}-listbox`;
+
+  useEffect(() => {
+    setSelectedOption(options.find((option) => option.value === initialValue) ?? null);
+  }, [initialValue, options]);
 
   useEffect(() => {
     if (activeIndex < 0) return;

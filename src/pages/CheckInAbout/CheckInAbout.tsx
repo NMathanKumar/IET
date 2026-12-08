@@ -1,11 +1,25 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import AppIcon from '@components/AppIcon';
 import { Combobox, type ComboboxOption } from '@components/common';
 import { COUNTRIES, COUNTRY_CODES } from '@constants/countries';
 import { LANGUAGES, LANGUAGE_CODES } from '@constants/languages';
 import { EnrolmentService } from '@services';
+import { ApiError } from '@services/apiClient';
 import { getCheckInEnrolment } from '@utils/checkIn';
+
+// Never show raw API or validation messages (e.g. schema patterns) to the test taker.
+function toFriendlySaveError(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 0) {
+      return "We couldn't reach our servers. Check your connection and try again.";
+    }
+    if (err.status === 400 || err.status === 422) {
+      return "Some of your answers couldn't be saved. Check each field and try again.";
+    }
+  }
+  return 'We could not save your answers. Please try again.';
+}
 
 // Values follow the API contract: ISO 3166-1 alpha-3 countries, ISO 639 languages,
 // and an integer number of years (the lower bound of each range).
@@ -43,6 +57,41 @@ export default function CheckInAbout() {
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [savedDetails, setSavedDetails] = useState<{
+    countryOfResidence: string;
+    firstLanguage: string;
+    yearsOfEnglishEducation: number;
+    resultCountry: string;
+  } | null>(null);
+  const [loadingDetails, setLoadingDetails] = useState(() => Boolean(getCheckInEnrolment()));
+
+  useEffect(() => {
+    const enrolmentId = getCheckInEnrolment();
+    if (!enrolmentId) {
+      setLoadingDetails(false);
+      return;
+    }
+
+    let active = true;
+    EnrolmentService.getEnrolments()
+      .then((enrolments) => {
+        if (!active) return;
+        const enrolment = enrolments.find((item) => item.id === enrolmentId);
+        setSavedDetails(enrolment?.checkInDetails ?? null);
+      })
+      .catch(() => {
+        if (active) {
+          setError('We could not load your saved answers. You can enter them again before continuing.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingDetails(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -64,7 +113,7 @@ export default function CheckInAbout() {
       });
       navigate('/check-in/identity');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'We could not save your answers. Please try again.');
+      setError(toFriendlySaveError(err));
     } finally {
       setSaving(false);
     }
@@ -101,30 +150,38 @@ export default function CheckInAbout() {
 
         <form className="border-[1.5px] border-border-alt rounded-[16px] bg-white shadow-[0_2px_8px_rgba(0,0,0,0.08)] p-7 md:p-7" onSubmit={handleSubmit}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5 gap-y-5 mb-0">
-            <Combobox
-              id="countryOfResidence"
-              name="countryOfResidence"
-              label="Country of residence"
-              options={fieldOptions.residence}
-            />
-            <Combobox
-              id="firstLanguage"
-              name="firstLanguage"
-              label="First language"
-              options={LANGUAGE_OPTIONS}
-            />
-            <Combobox
-              id="englishEducation"
-              name="englishEducation"
-              label="Years of education in English"
-              options={fieldOptions.education}
-            />
-            <Combobox
-              id="resultCountry"
-              name="resultCountry"
-              label="Country where you plan to use your results"
-              options={COUNTRY_OPTIONS}
-            />
+            <fieldset disabled={loadingDetails} className="contents">
+              <Combobox
+                id="countryOfResidence"
+                name="countryOfResidence"
+                label="Country of residence"
+                options={fieldOptions.residence}
+                initialValue={savedDetails?.countryOfResidence}
+              />
+              <Combobox
+                id="firstLanguage"
+                name="firstLanguage"
+                label="First language"
+                options={LANGUAGE_OPTIONS}
+                initialValue={savedDetails?.firstLanguage}
+              />
+              <Combobox
+                id="englishEducation"
+                name="englishEducation"
+                label="Years of education in English"
+                options={fieldOptions.education}
+                initialValue={
+                  savedDetails ? String(savedDetails.yearsOfEnglishEducation) : undefined
+                }
+              />
+              <Combobox
+                id="resultCountry"
+                name="resultCountry"
+                label="Country where you plan to use your results"
+                options={COUNTRY_OPTIONS}
+                initialValue={savedDetails?.resultCountry}
+              />
+            </fieldset>
           </div>
 
           {error && (
@@ -135,7 +192,7 @@ export default function CheckInAbout() {
 
           <div className="flex items-center justify-between gap-4 mt-7 pt-5.5 border-t border-border-alt md:flex-row flex-col-reverse md:items-center">
             <Link to="/dashboard" className="text-slate text-[12px] font-bold no-underline">Cancel</Link>
-            <button type="submit" disabled={saving} className="min-h-[42px] px-5 py-2.75 rounded-[10px] border-none bg-brand-primary text-white cursor-pointer text-[13px] font-black hover:opacity-90 transition-opacity w-full md:w-auto disabled:opacity-60 disabled:cursor-not-allowed">
+            <button type="submit" disabled={saving || loadingDetails} className="min-h-[42px] px-5 py-2.75 rounded-[10px] border-none bg-brand-primary text-white cursor-pointer text-[13px] font-black hover:opacity-90 transition-opacity w-full md:w-auto disabled:opacity-60 disabled:cursor-not-allowed">
               {saving ? 'Saving…' : 'Continue to identity check →'}
             </button>
           </div>

@@ -156,14 +156,14 @@ async function parseJsonResponse<T>(response: Response): Promise<T> {
 }
 
 /**
- * Make an authenticated HTTP request
+ * Core request logic shared by all request variants
+ * Handles authentication, error handling, and response parsing
  */
-export async function apiRequest<T = unknown>(
-  path: string,
-  method: HttpMethod = 'GET',
+async function performRequest<T = unknown>(
+  url: string,
+  method: HttpMethod,
   body?: unknown
 ): Promise<ApiResponse<T>> {
-  const url = buildUrl(path);
   const headers: HeadersInit = {
     'Content-Type': 'application/json',
   };
@@ -266,6 +266,39 @@ export async function apiRequest<T = unknown>(
     status: response.status,
     statusText: response.statusText,
   };
+}
+
+/**
+ * Make an authenticated HTTP request using default VITE_API_BASE_URL
+ */
+export async function apiRequest<T = unknown>(
+  path: string,
+  method: HttpMethod = 'GET',
+  body?: unknown
+): Promise<ApiResponse<T>> {
+  const url = buildUrl(path);
+  return performRequest<T>(url, method, body);
+}
+
+/**
+ * Make an authenticated HTTP request to a custom base URL
+ * Used for services with dedicated API endpoints (e.g., Identity Verification)
+ */
+export async function apiRequestWithBaseUrl<T = unknown>(
+  path: string,
+  baseUrl: string,
+  method: HttpMethod = 'GET',
+  body?: unknown
+): Promise<ApiResponse<T>> {
+  if (!baseUrl) {
+    throw new Error('baseUrl is required');
+  }
+
+  const normalizedBase = baseUrl.replace(/\/+$/, '');
+  const normalizedPath = path.replace(/^\/+/, '');
+  const url = `${normalizedBase}/${normalizedPath}`;
+
+  return performRequest<T>(url, method, body);
 }
 
 /**

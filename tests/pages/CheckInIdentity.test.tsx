@@ -1,6 +1,7 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import CheckInIdentity from '@pages/CheckInIdentity/CheckInIdentity';
+import { IdentityVerificationStatus } from '@services/enrolment/types/identityVerification.types';
 
 jest.mock('@hooks/useAuth', () => ({
   useAuth: () => ({ user: null, isLoading: false }),
@@ -14,6 +15,12 @@ jest.mock('@layouts/AppShell', () => ({
 jest.mock('@utils/checkIn', () => ({
   completeCheckIn: jest.fn(),
   getCheckInEnrolment: jest.fn(() => 'enrolment-1'),
+}));
+
+jest.mock('@services/identityVerification/identityVerification', () => ({
+  createUploadForms: jest.fn(),
+  uploadToS3: jest.fn(),
+  submitVerification: jest.fn(),
 }));
 
 jest.mock('react-router-dom', () => {
@@ -154,11 +161,25 @@ describe('CheckInIdentity', () => {
 
   it('calls completeCheckIn on successful submission', async () => {
     const { completeCheckIn } = await import('@utils/checkIn');
+    const idv = await import('@services/identityVerification/identityVerification');
+    (idv.createUploadForms as jest.Mock).mockResolvedValue({
+      uploadId: 'upload-1',
+      documentUpload: { presignedUrl: 'https://s3.example.com/doc', fields: {} },
+      portraitUpload: { presignedUrl: 'https://s3.example.com/portrait', fields: {} },
+      expiresOn: '2026-12-31T23:59:59Z',
+    });
+    (idv.uploadToS3 as jest.Mock).mockResolvedValue(undefined);
+    (idv.submitVerification as jest.Mock).mockResolvedValue({
+      status: IdentityVerificationStatus.VERIFIED,
+    });
+
     renderPage();
     uploadFile('selfie', 'selfie.jpg');
     uploadFile('identityDocument', 'passport.jpg');
 
     fireEvent.click(screen.getByRole('button', { name: /complete check-in/i }));
-    expect(completeCheckIn).toHaveBeenCalledWith('enrolment-1');
+    await waitFor(() => {
+      expect(completeCheckIn).toHaveBeenCalledWith('enrolment-1');
+    });
   });
 });

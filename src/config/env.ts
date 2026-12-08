@@ -5,6 +5,7 @@
 
 export interface Env {
   VITE_API_BASE_URL: string;
+  VITE_IDENTITY_VERIFICATION_API_BASE_URL?: string;
   VITE_APP_NAME: string;
   VITE_APP_VERSION?: string;
   VITE_ENABLE_MOCK_SERVER: string;
@@ -25,6 +26,7 @@ export interface Env {
 export function getEnv(): Env {
   return {
     VITE_API_BASE_URL: import.meta.env.VITE_API_BASE_URL,
+    VITE_IDENTITY_VERIFICATION_API_BASE_URL: import.meta.env.VITE_IDENTITY_VERIFICATION_API_BASE_URL,
     VITE_APP_NAME: import.meta.env.VITE_APP_NAME,
     VITE_APP_VERSION: import.meta.env.VITE_APP_VERSION,
     VITE_ENABLE_MOCK_SERVER: import.meta.env.VITE_ENABLE_MOCK_SERVER,

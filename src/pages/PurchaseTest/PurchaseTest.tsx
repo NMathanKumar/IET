@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { getProducts } from '@services/product';
 import { createPaymentSession, getEnrolments, retryFailedPayment } from '@services/enrolment';
@@ -60,6 +60,7 @@ export default function PurchaseTest() {
   const [enrolments, setEnrolments] = useState<Enrolment[]>([]);
   const [existingEnrolment, setExistingEnrolment] = useState<Enrolment | null>(null);
   const [showDuplicateWarning, setShowDuplicateWarning] = useState(false);
+  const [hasClickedPurchaseButton, setHasClickedPurchaseButton] = useState(false);
   const [enrolmentCheckDone, setEnrolmentCheckDone] = useState(false);
   const [ctaSubmitting, setCtaSubmitting] = useState(false);
   const [recoveryCardBusy, setRecoveryCardBusy] = useState(false);
@@ -200,9 +201,14 @@ export default function PurchaseTest() {
   const price = ausFee?.basePrice ?? 89;
   const currency = ausFee?.currency ?? 'AUD';
 
-  // Handle purchase button click - store product in navigation state
-  const handlePurchaseClick = () => {
-    console.log('🎯 [PurchaseTest] Navigating to checkout with product:', displayProduct.id);
+  const handlePurchaseClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault();
+    if (existingEnrolment) {
+      setHasClickedPurchaseButton(true);
+      setShowDuplicateWarning(true);
+      return;
+    }
+    navigate('/checkout', { state: { product: displayProduct } });
   };
 
   const handleAlreadyPaidRecovery = async (
@@ -335,13 +341,19 @@ export default function PurchaseTest() {
 
   return (
     <>
-      {/* Duplicate purchase warning modal */}
-      {existingEnrolment && (
+      {/* Duplicate purchase warning modal - only show when user clicked purchase button */}
+      {existingEnrolment && hasClickedPurchaseButton && (
         <DuplicatePurchaseWarningModal
           isOpen={showDuplicateWarning}
           enrolment={existingEnrolment}
-          onGoToTest={() => navigate('/dashboard')}
-          onBuyAnother={() => setShowDuplicateWarning(false)}
+          onGoToTest={() => {
+            setShowDuplicateWarning(false);
+            navigate('/dashboard');
+          }}
+          onBuyAnother={() => {
+            setShowDuplicateWarning(false);
+            navigate('/checkout', { state: { product: displayProduct } });
+          }}
         />
       )}
       <div className="max-w-[900px] mx-auto pb-12">
